@@ -1,0 +1,6 @@
+{
+  "name": "Leak-Proof Job Card",
+  "description": "Offline-ready industrial Job Card form editor and A4 dual-A5 print studio for Leak-Proof Engineering (1) Pvt. Ltd (Format No.: P/PR/02, Rev.01).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,189 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Archivo", system-ui, sans-serif;
+  --font-sans: "Public Sans", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #eef1f5;
+    color: #0f172a;
+    margin: 0;
+    padding: 0;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+}
+
+/* Shared crisp bordered sheet rules (HTML/CSS editable — never an image) */
+.jobcard-sheet {
+  font-family: var(--font-sans);
+  color: #000000;
+  background-color: #ffffff;
+  box-sizing: border-box;
+}
+
+.jobcard-sheet input,
+.jobcard-sheet textarea {
+  font-family: var(--font-mono);
+  color: #000000;
+  background: transparent;
+  border: none;
+  outline: none;
+  padding: 0;
+  margin: 0;
+  width: 100%;
+  box-shadow: none;
+  border-radius: 0;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.jobcard-sheet input:focus,
+.jobcard-sheet textarea:focus {
+  background-color: rgba(29, 78, 216, 0.06);
+}
+
+/* Screen card elevation */
+.jc-screen-card {
+  width: 100%;
+  max-width: 900px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 6px 20px rgba(15, 23, 42, 0.06);
+}
+
+/* Compact physical card filling exact 180.7mm x 126mm container */
+.jc-print-inner {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.jc-print-inner .jc-ops-wrap {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.jc-print-inner .jc-ops-table {
+  width: 100%;
+  height: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+/* Hide print container on screen */
+.print-only-root {
+  display: none;
+}
+
+/* STRICT A4 PORTRAIT PRINT ENGINE: 2 cards per page (180.7mm x 126mm) */
+@page {
+  size: A4 portrait;
+  margin: 0;
+}
+
+@media print {
+  html,
+  body {
+    width: 210mm !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-root {
+    display: block !important;
+    width: 210mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .print-a4-page {
+    position: relative !important;
+    width: 210mm !important;
+    height: 296.5mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+    background: #ffffff !important;
+    box-sizing: border-box !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+
+  /* Guarantee zero blank trailing page */
+  .print-a4-page:last-child {
+    page-break-after: avoid !important;
+    break-after: avoid !important;
+  }
+
+  .print-card-slot {
+    position: absolute !important;
+    left: 15.24mm !important;
+    width: 180.7mm !important;
+    height: 126mm !important;
+    overflow: hidden !important;
+    box-sizing: border-box !important;
+    background: #ffffff !important;
+  }
+
+  .print-card-top {
+    top: 10.16mm !important;
+  }
+
+  .print-card-bottom {
+    top: 160mm !important;
+  }
+
+  .print-cut-line {
+    position: absolute !important;
+    left: 0 !important;
+    top: 148.5mm !important;
+    width: 210mm !important;
+    border-top: 0.35mm dashed #333333 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .jobcard-sheet * {
+    box-shadow: none !important;
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
