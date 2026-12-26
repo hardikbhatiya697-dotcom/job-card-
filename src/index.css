@@ -145,7 +145,7 @@
     left: 15.24mm !important;
     width: 180.7mm !important;
     height: 126mm !important;
-    overflow: hidden !important;
+    overflow: visible !important;
     box-sizing: border-box !important;
     background: #ffffff !important;
   }

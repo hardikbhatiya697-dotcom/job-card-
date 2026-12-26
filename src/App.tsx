@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
   Building2,
   CheckSquare,
   Clock,
   Copy,
   Download,
   Eye,
+  FolderOpen,
   History,
   Home,
   LayoutDashboard,
@@ -18,6 +20,7 @@ import {
   SlidersHorizontal,
   Square,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -43,6 +46,7 @@ import {
   loadSavedCards,
   loadWorkspaceCards,
   matchesCardQuery,
+  parseFullBackup,
   saveCardsList,
   saveCompanyProfile,
   saveFormat,
@@ -61,10 +65,12 @@ import {
   hydrateFromIndexedDb,
   isBackupDueToday,
 } from './utils/db';
-import { findCardByScan } from './utils/qr';
+import { buildCardDetailsQrText, findCardByScan, getJobCardQrPayload } from './utils/qr';
 import { getUniqueCards } from './utils/analytics';
 import { JobCardSheet } from './components/JobCardSheet';
+import { CardQRCode } from './components/CardQRCode';
 import { DashboardView } from './components/DashboardView';
+import { ReportsView } from './components/ReportsView';
 import { A4PrintPages, chunkCardsIntoPages } from './components/A4PrintPages';
 import { PrintPreviewModal } from './components/PrintPreviewModal';
 import { HistoryDrawer } from './components/HistoryDrawer';
@@ -76,6 +82,20 @@ import { QRPreviewModal } from './components/QRPreviewModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
+/** Returns true if any header, operation row, or final inspection box has user text */
+function isCardFilled(card: JobCardRecord): boolean {
+  const hasValue = Object.values(card.values).some((v) => v.trim().length > 0);
+  if (hasValue) return true;
+  return card.operations.some(
+    (r) =>
+      r.date.trim().length > 0 ||
+      r.machineNo.trim().length > 0 ||
+      r.operationSequenceNo.trim().length > 0 ||
+      r.operatorCode.trim().length > 0 ||
+      r.totalQuantity.trim().length > 0
+  );
+}
+
 interface ScanTarget {
   mode: ScanMode;
   cardId?: string;
@@ -86,6 +106,13 @@ interface ScanTarget {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [dashboardSubTab, setDashboardSubTab] = useState<'overview' | 'reports'>('overview');
+  const [cardCountMode, setCardCountMode] = useState<1 | 2>(() => {
+    const f = loadFormat();
+    return loadWorkspaceCards(f).length >= 2 ? 2 : 1;
+  });
+  const [dirtyCardIds, setDirtyCardIds] = useState<Set<string>>(() => new Set());
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
   const [dbReady, setDbReady] = useState(false);
 
   const [format, setFormat] = useState<JobCardFormat>(() => loadFormat());
@@ -139,11 +166,12 @@ export default function App() {
       setFormat(state.format);
       setCompanyProfile(state.companyProfile);
       setSavedCards(state.savedCards);
-      setWorkspaceCards(
+      const nextWorkspace =
         state.workspaceCards.length > 0
           ? state.workspaceCards
-          : [createBlankRecord(state.format)]
-      );
+          : [createBlankRecord(state.format)];
+      setWorkspaceCards(nextWorkspace);
+      setCardCountMode(nextWorkspace.length >= 2 ? 2 : 1);
       setRecentActivity(state.recentActivity);
       setLastBackupAt(state.lastBackupAt);
       setBackupDismissedDay(state.backupDismissedDay);
@@ -223,29 +251,66 @@ export default function App() {
     []
   );
 
-  // Upsert one or more cards into History (preserving each card's own formatSnapshot)
-  const upsertSavedCards = useCallback((cardsToSave: JobCardRecord[]) => {
-    const now = new Date().toISOString();
-    setSavedCards((prev) => {
-      const map = new Map(prev.map((c) => [c.id, c]));
-      for (const card of cardsToSave) {
-        map.set(card.id, {
-          ...card,
-          qrCode: card.qrCode || `LPJC:${card.id}`,
-          formatSnapshot: cloneFormat(card.formatSnapshot),
-          updatedAt: now,
-        });
-      }
-      return Array.from(map.values()).sort((a, b) =>
-        b.updatedAt.localeCompare(a.updatedAt)
-      );
-    });
-  }, []);
+  // Upsert one or more cards into History:
+  // - Keeps exact same card ID when editing a saved card
+  // - Regenerates plain-text QR payload with ALL filled details on EVERY save
+  // - Refreshes workspaceCards & clears dirty flag immediately
+  const upsertSavedCards = useCallback(
+    (cardsToSave: JobCardRecord[]): JobCardRecord[] => {
+      const now = new Date().toISOString();
+      const refreshed: JobCardRecord[] = cardsToSave.map((card) => ({
+        ...card,
+        qrCode: buildCardDetailsQrText(card),
+        formatSnapshot: cloneFormat(card.formatSnapshot),
+        updatedAt: now,
+      }));
+      const refreshedMap = new Map(refreshed.map((c) => [c.id, c]));
 
-  // Deduplicated pool of all saved + active workspace cards for live Dashboard
+      setSavedCards((prev) => {
+        const map = new Map(prev.map((c) => [c.id, c]));
+        for (const card of refreshed) {
+          map.set(card.id, card);
+        }
+        return Array.from(map.values()).sort((a, b) =>
+          b.updatedAt.localeCompare(a.updatedAt)
+        );
+      });
+
+      setWorkspaceCards((prev) =>
+        prev.map((c) => refreshedMap.get(c.id) ?? c)
+      );
+
+      setDirtyCardIds((prev) => {
+        const next = new Set(prev);
+        for (const c of refreshed) next.delete(c.id);
+        return next;
+      });
+
+      return refreshed;
+    },
+    []
+  );
+
+  // Deduplicated pool of all saved + active workspace cards for live Dashboard & Reports
   const allUniqueCards = useMemo(
     () => getUniqueCards(savedCards, workspaceCards),
     [savedCards, workspaceCards]
+  );
+
+  const savedIdSet = useMemo(
+    () => new Set(savedCards.map((c) => c.id)),
+    [savedCards]
+  );
+
+  // Save-before-Print rule: filled cards must be saved (and have no unsaved edits) before printing
+  const hasUnsavedFilledCard = useCallback(
+    (cards: JobCardRecord[]) =>
+      cards.some(
+        (card) =>
+          isCardFilled(card) &&
+          (!savedIdSet.has(card.id) || dirtyCardIds.has(card.id))
+      ),
+    [dirtyCardIds, savedIdSet]
   );
 
   // Filtered workspace cards when searching on Home
@@ -258,17 +323,21 @@ export default function App() {
     visibleWorkspaceCards.length > 0 &&
     visibleWorkspaceCards.every((c) => selectedIds.has(c.id));
 
-  // Open real A4 Print Preview with exact queued cards
+  // Open real A4 Print Preview with exact queued cards (enforces Save-before-Print when requested)
   const openPrintPreview = useCallback(
-    (cards: JobCardRecord[]) => {
+    (cards: JobCardRecord[], enforceSaved = true) => {
       if (cards.length === 0) {
         showToast('Preview ke liye kam se kam 1 card chahiye');
+        return;
+      }
+      if (enforceSaved && hasUnsavedFilledCard(cards)) {
+        showToast('Pehle Save karo, phir print hoga');
         return;
       }
       setPrintQueue(cards);
       setPreviewOpen(true);
     },
-    [showToast]
+    [hasUnsavedFilledCard, showToast]
   );
 
   // Execute system print dialog using exact same A4PrintPages layout
@@ -280,9 +349,9 @@ export default function App() {
       }
       const now = new Date().toISOString();
       const stamped = cardsToPrint.map((c) => ({ ...c, lastPrintedAt: now }));
-      upsertSavedCards(stamped);
-      recordRecent(stamped, 'printed');
-      setPrintQueue(stamped);
+      const refreshed = upsertSavedCards(stamped);
+      recordRecent(refreshed, 'printed');
+      setPrintQueue(refreshed);
       if (asPdfHint) {
         showToast('Print dialog mein Destination "Save as PDF" chunein');
       }
@@ -330,6 +399,12 @@ export default function App() {
             : c
         )
       );
+      setDirtyCardIds((prev) => {
+        if (prev.has(cardId)) return prev;
+        const next = new Set(prev);
+        next.add(cardId);
+        return next;
+      });
     },
     []
   );
@@ -368,6 +443,12 @@ export default function App() {
           };
         })
       );
+      setDirtyCardIds((prev) => {
+        if (prev.has(cardId)) return prev;
+        const next = new Set(prev);
+        next.add(cardId);
+        return next;
+      });
     },
     []
   );
@@ -430,12 +511,12 @@ export default function App() {
 
   const handleSaveSingleCard = useCallback(
     (card: JobCardRecord) => {
-      upsertSavedCards([card]);
-      recordRecent([card], 'saved');
+      const [refreshed] = upsertSavedCards([card]);
+      recordRecent([refreshed], 'saved');
       showToast(
         card.values.jobCardNo
-          ? `Card ${card.values.jobCardNo} save ho gaya!`
-          : 'Card save ho gaya!'
+          ? `Card ${card.values.jobCardNo} save ho gaya! QR refresh ho gaya.`
+          : 'Card save ho gaya! QR refresh ho gaya.'
       );
     },
     [recordRecent, showToast, upsertSavedCards]
@@ -451,7 +532,12 @@ export default function App() {
         next.splice(idx + 1, 0, copy);
         return next;
       });
-      showToast('Card duplicate ho gaya (naya unique QR mila)');
+      setDirtyCardIds((prev) => {
+        const next = new Set(prev);
+        next.add(copy.id);
+        return next;
+      });
+      showToast('Card duplicate ho gaya (save karne par naya QR banega)');
     },
     [showToast]
   );
@@ -463,6 +549,11 @@ export default function App() {
         return remaining.length > 0 ? remaining : [createBlankRecord(format)];
       });
       setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(cardId);
+        return next;
+      });
+      setDirtyCardIds((prev) => {
         const next = new Set(prev);
         next.delete(cardId);
         return next;
@@ -505,11 +596,53 @@ export default function App() {
     });
   }, [visibleWorkspaceCards]);
 
-  // Toolbar Print / Preview Actions
-  const handlePrintPreview = useCallback(() => {
+  // Determine active target cards for mode-aware Print / Save buttons
+  const getTargetCardsForPrint = useCallback(() => {
     const chosen = workspaceCards.filter((c) => selectedIds.has(c.id));
-    openPrintPreview(chosen.length > 0 ? chosen : visibleWorkspaceCards);
-  }, [openPrintPreview, selectedIds, visibleWorkspaceCards, workspaceCards]);
+    if (chosen.length > 0) return chosen;
+    if (cardCountMode === 1 && visibleWorkspaceCards.length > 0) {
+      return [visibleWorkspaceCards[0]];
+    }
+    return visibleWorkspaceCards;
+  }, [cardCountMode, selectedIds, visibleWorkspaceCards, workspaceCards]);
+
+  // 1 Job Card / 2 Job Card mode switcher
+  const handleSetCardCountMode = useCallback(
+    (mode: 1 | 2) => {
+      setCardCountMode(mode);
+      if (mode === 2 && workspaceCards.length < 2) {
+        const second = createBlankRecord(format);
+        setWorkspaceCards((prev) => [...prev, second]);
+        showToast('2 Job Card mode: Upper aur Lower dono ready hain');
+      } else {
+        showToast(
+          mode === 1
+            ? '1 Job Card mode: Upper half print hoga'
+            : '2 Job Card mode: Ek page par 2 card print honge'
+        );
+      }
+    },
+    [format, showToast, workspaceCards.length]
+  );
+
+  // Toolbar Save / Print / Preview Actions (enforce Save-before-Print rule)
+  const handleSaveToolbar = useCallback(() => {
+    const target =
+      selectedIds.size > 0
+        ? workspaceCards.filter((c) => selectedIds.has(c.id))
+        : workspaceCards;
+    const refreshed = upsertSavedCards(target);
+    recordRecent(refreshed, 'saved');
+    showToast(
+      refreshed.length === 1
+        ? 'Card save ho gaya! QR details refresh ho gayi.'
+        : `${refreshed.length} cards save ho gaye! QR refresh ho gaye.`
+    );
+  }, [recordRecent, selectedIds, showToast, upsertSavedCards, workspaceCards]);
+
+  const handlePrintPreview = useCallback(() => {
+    openPrintPreview(getTargetCardsForPrint(), true);
+  }, [getTargetCardsForPrint, openPrintPreview]);
 
   const handlePrintSelected = useCallback(() => {
     const chosen = workspaceCards.filter((c) => selectedIds.has(c.id));
@@ -517,23 +650,20 @@ export default function App() {
       showToast('Pehle tick box se cards select karein');
       return;
     }
-    openPrintPreview(chosen);
+    openPrintPreview(chosen, true);
   }, [openPrintPreview, selectedIds, showToast, workspaceCards]);
 
   const handlePrintAll = useCallback(() => {
-    openPrintPreview(visibleWorkspaceCards);
+    openPrintPreview(visibleWorkspaceCards, true);
   }, [openPrintPreview, visibleWorkspaceCards]);
 
   const handleSaveAndPrint = useCallback(() => {
-    const target =
-      selectedIds.size > 0
-        ? workspaceCards.filter((c) => selectedIds.has(c.id))
-        : workspaceCards;
-    upsertSavedCards(target);
-    recordRecent(target, 'saved');
-    showToast(`${target.length} card save ho gaye — preview ready!`);
-    openPrintPreview(target);
-  }, [openPrintPreview, recordRecent, selectedIds, showToast, upsertSavedCards, workspaceCards]);
+    const target = getTargetCardsForPrint();
+    const refreshed = upsertSavedCards(target);
+    recordRecent(refreshed, 'saved');
+    showToast(`${refreshed.length} card save ho gaye — preview ready!`);
+    openPrintPreview(refreshed, false);
+  }, [getTargetCardsForPrint, openPrintPreview, recordRecent, showToast, upsertSavedCards]);
 
   const handleOpenSavedCard = useCallback(
     (card: JobCardRecord) => {
@@ -541,6 +671,11 @@ export default function App() {
         const exists = prev.some((c) => c.id === card.id);
         if (exists) return prev.map((c) => (c.id === card.id ? card : c));
         return [card, ...prev];
+      });
+      setDirtyCardIds((prev) => {
+        const next = new Set(prev);
+        next.delete(card.id);
+        return next;
       });
       setActiveTab('home');
       showToast(
@@ -554,6 +689,48 @@ export default function App() {
       }, 80);
     },
     [showToast]
+  );
+
+  // Open a saved card explicitly in Upper (slot 0) or Lower (slot 1) position
+  const handleOpenInSlot = useCallback(
+    (card: JobCardRecord, slot: 'upper' | 'lower') => {
+      setWorkspaceCards((prev) => {
+        const next = prev.length > 0 ? [...prev] : [createBlankRecord(format)];
+        if (slot === 'upper') {
+          const dupIdx = next.findIndex((c, i) => i !== 0 && c.id === card.id);
+          if (dupIdx !== -1) next.splice(dupIdx, 1);
+          next[0] = card;
+        } else {
+          if (next.length < 2) {
+            next.push(createBlankRecord(format));
+          }
+          const dupIdx = next.findIndex((c, i) => i !== 1 && c.id === card.id);
+          if (dupIdx !== -1) next.splice(dupIdx, 1);
+          if (next.length < 2) next.push(card);
+          else next[1] = card;
+        }
+        return next;
+      });
+      if (slot === 'lower') setCardCountMode(2);
+      setDirtyCardIds((prev) => {
+        const next = new Set(prev);
+        next.delete(card.id);
+        return next;
+      });
+      setHistoryOpen(false);
+      setSearchQuery('');
+      setActiveTab('home');
+      showToast(
+        `${card.values.jobCardNo || 'Saved card'} ${
+          slot === 'upper' ? 'Upper (1)' : 'Lower (2)'
+        } jagah par open ho gaya`
+      );
+      window.setTimeout(() => {
+        const el = document.getElementById(`card-wrapper-${card.id}`);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 100);
+    },
+    [format, showToast]
   );
 
   // Format Edit handlers — old saved cards KEEP their old formatSnapshot!
@@ -636,6 +813,26 @@ export default function App() {
       showToast(`Restore complete! ${payload.cards.length} cards mile.`);
     },
     [handleMarkBackupDone, showToast]
+  );
+
+  const handleRestoreFileChange = useCallback(
+    async (e: ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = parseFullBackup(text);
+        if (!parsed) {
+          showToast('Backup file galat hai ya padhi nahi gayi');
+          return;
+        }
+        handleRestoreBackup(parsed);
+      } catch {
+        showToast('Restore fail hua, sahi JSON file chunein');
+      }
+    },
+    [handleRestoreBackup, showToast]
   );
 
   // Keyboard shortcut Ctrl+S saves current screen cards
@@ -753,69 +950,150 @@ export default function App() {
           <main className="flex-1 flex flex-col">
             {/* Multi-card action bar */}
             <div className="bg-slate-50 border-b border-slate-200 px-3 sm:px-5 py-2.5">
-              <div className="max-w-[960px] mx-auto flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={handleAddCard}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-blue-700 rounded-md hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
-                  >
-                    <Plus className="w-4 h-4" />
-                    Add Job Card
-                  </button>
+              <div className="max-w-[1000px] mx-auto flex flex-col gap-2">
+                {/* Primary Row: 1/2 Job Card mode + required buttons */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                    <div
+                      role="group"
+                      aria-label="Job Card page count"
+                      className="inline-flex items-center rounded-md border border-slate-300 bg-white p-0.5 shrink-0"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleSetCardCountMode(1)}
+                        className={`px-2.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap min-h-[34px] ${
+                          cardCountMode === 1
+                            ? 'bg-slate-900 text-white'
+                            : 'text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        1 Job Card
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSetCardCountMode(2)}
+                        className={`px-2.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap min-h-[34px] ${
+                          cardCountMode === 2
+                            ? 'bg-slate-900 text-white'
+                            : 'text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        2 Job Card
+                      </button>
+                    </div>
 
-                  <button
-                    type="button"
-                    onClick={handleToggleSelectAll}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
-                  >
-                    {allVisibleSelected ? (
-                      <CheckSquare className="w-3.5 h-3.5 text-blue-700" />
-                    ) : (
-                      <Square className="w-3.5 h-3.5 text-slate-400" />
-                    )}
-                    Select All
-                    {selectedIds.size > 0 && (
-                      <span className="font-mono tabular-nums text-blue-700">
-                        ({selectedIds.size})
-                      </span>
-                    )}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={handleAddCard}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 rounded-md hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+                    >
+                      <Plus className="w-4 h-4" />
+                      New
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setHistoryOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      Saved Cards / Edit
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={handleSaveToolbar}
+                      className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePrintPreview}
+                      className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Print
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveAndPrint}
+                      className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      Save & Print
+                    </button>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar">
-                  <button
-                    type="button"
-                    onClick={handlePrintPreview}
-                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                    Print Preview
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handlePrintSelected}
-                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                    Print Selected
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handlePrintAll}
-                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                    Print All
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSaveAndPrint}
-                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    Save & Print
-                  </button>
+                {/* Secondary Row: Multi-select, Print modes, Backup/Restore */}
+                <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar pt-1 border-t border-slate-200/70">
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleToggleSelectAll}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100 whitespace-nowrap min-h-[32px]"
+                    >
+                      {allVisibleSelected ? (
+                        <CheckSquare className="w-3.5 h-3.5 text-blue-700" />
+                      ) : (
+                        <Square className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                      Select All
+                      {selectedIds.size > 0 && (
+                        <span className="font-mono tabular-nums text-blue-700">
+                          ({selectedIds.size})
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePrintSelected}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100 whitespace-nowrap min-h-[32px]"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Print Selected
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePrintAll}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100 whitespace-nowrap min-h-[32px]"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Print All
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleQuickDailyBackup}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100 whitespace-nowrap min-h-[32px]"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Backup
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => restoreInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100 whitespace-nowrap min-h-[32px]"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Restore
+                    </button>
+                    <input
+                      ref={restoreInputRef}
+                      type="file"
+                      accept="application/json,.json"
+                      onChange={handleRestoreFileChange}
+                      className="hidden"
+                      aria-label="Restore backup file"
+                    />
+                  </div>
                 </div>
               </div>
             </div>
@@ -823,17 +1101,20 @@ export default function App() {
             {/* Cards Stack */}
             <div className="flex-1 px-2.5 sm:px-5 py-4 sm:py-6 flex flex-col items-center gap-5">
               {/* Quiet helper info line */}
-              <div className="w-full max-w-[940px] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 px-0.5">
+              <div className="w-full max-w-[1000px] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 px-0.5">
                 <span className="tabular-nums">
                   {workspaceCards.length}{' '}
-                  {workspaceCards.length === 1 ? 'card' : 'cards'} screen par · A4 Portrait:{' '}
-                  {totalPreviewPages} {totalPreviewPages === 1 ? 'page' : 'pages'}
+                  {workspaceCards.length === 1 ? 'card' : 'cards'} screen par ·{' '}
+                  {cardCountMode === 1
+                    ? '1 Job Card (Upper half)'
+                    : '2 Job Card (Same A4 page)'}{' '}
+                  · {totalPreviewPages} {totalPreviewPages === 1 ? 'page' : 'pages'}
                 </span>
                 <div className="flex items-center gap-3">
                   <span className="lg:hidden">
                     <PWAInstallButton />
                   </span>
-                  <span>IndexedDB offline · Tap QR to zoom/download</span>
+                  <span>Save karne par QR refresh hota hai · Offline IndexedDB</span>
                 </div>
               </div>
 
@@ -863,11 +1144,17 @@ export default function App() {
                 visibleWorkspaceCards.map((card, index) => {
                   const isSelected = selectedIds.has(card.id);
                   const isConfirming = confirmDeleteId === card.id;
+                  const isSavedClean =
+                    savedIdSet.has(card.id) && !dirtyCardIds.has(card.id);
+                  const isUnsavedFilled =
+                    isCardFilled(card) && !isSavedClean;
+                  const slotLabel =
+                    index % 2 === 0 ? 'Upper (1)' : 'Lower (2)';
                   return (
                     <section
                       key={card.id}
                       id={`card-wrapper-${card.id}`}
-                      className={`w-full max-w-[940px] bg-white rounded-md overflow-hidden border transition-colors shadow-sm ${
+                      className={`w-full max-w-[1000px] bg-white rounded-md overflow-hidden border transition-colors shadow-sm ${
                         isSelected ? 'border-blue-600' : 'border-slate-300'
                       }`}
                     >
@@ -882,13 +1169,23 @@ export default function App() {
                             className="h-4 w-4 rounded border-slate-400 text-blue-700 focus:ring-blue-600"
                           />
                           <span className="text-xs font-bold text-slate-900 font-display whitespace-nowrap">
-                            Card {index + 1}
+                            Card {index + 1} · {slotLabel}
                           </span>
                           <span className="text-xs font-mono text-slate-500 truncate">
                             {card.values.jobCardNo
                               ? `· ${card.values.jobCardNo}`
                               : `· ${card.formatSnapshot.labels.formatNo}`}
                           </span>
+                          {isUnsavedFilled && (
+                            <span className="text-[11px] font-semibold text-amber-700 whitespace-nowrap">
+                              · Unsaved
+                            </span>
+                          )}
+                          {isSavedClean && (
+                            <span className="text-[11px] font-semibold text-emerald-700 whitespace-nowrap">
+                              · Saved
+                            </span>
+                          )}
                         </label>
 
                         <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
@@ -952,35 +1249,57 @@ export default function App() {
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 bg-white border border-red-200 rounded hover:bg-red-50 min-h-[34px]"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
-                              <span className="hidden sm:inline">Delete</span>
+                              <span className="hidden sm:inline">Delete Card</span>
                             </button>
                           )}
                         </div>
                       </div>
 
-                      {/* Exact Master PDF HTML/CSS Editable Sheet with embedded QR */}
+                      {/* Exact Master PDF HTML/CSS Editable Sheet + outside-border 9mm QR preview */}
                       <div className="p-2 sm:p-3 overflow-x-auto">
-                        <div className="min-w-[680px]">
-                          <JobCardSheet
-                            format={card.formatSnapshot}
-                            card={card}
-                            companyProfile={companyProfile}
-                            variant="screen"
-                            onChangeValue={(key, val) => handleChangeCardValue(card.id, key, val)}
-                            onChangeOperation={(rowId, field, val) =>
-                              handleChangeCardOperation(card.id, rowId, field, val)
-                            }
-                            onScanOperation={(rowId, field, opName) =>
-                              setScanTarget({
-                                mode: field === 'machineNo' ? 'machine' : 'operator',
-                                cardId: card.id,
-                                rowId,
-                                field,
-                                contextLabel: `${card.values.jobCardNo || `Card ${index + 1}`} · ${opName}`,
-                              })
-                            }
-                            onTapQr={(c) => setQrPreviewCard(c)}
-                          />
+                        <div className="min-w-[730px] flex items-start gap-2">
+                          <div className="flex-1 min-w-0">
+                            <JobCardSheet
+                              format={card.formatSnapshot}
+                              card={card}
+                              companyProfile={companyProfile}
+                              variant="screen"
+                              onChangeValue={(key, val) => handleChangeCardValue(card.id, key, val)}
+                              onChangeOperation={(rowId, field, val) =>
+                                handleChangeCardOperation(card.id, rowId, field, val)
+                              }
+                              onScanOperation={(rowId, field, opName) =>
+                                setScanTarget({
+                                  mode: field === 'machineNo' ? 'machine' : 'operator',
+                                  cardId: card.id,
+                                  rowId,
+                                  field,
+                                  contextLabel: `${card.values.jobCardNo || `Card ${index + 1}`} · ${opName}`,
+                                })
+                              }
+                            />
+                          </div>
+                          {card.qrCode && card.qrCode.trim() ? (
+                            <button
+                              type="button"
+                              onClick={() => setQrPreviewCard(card)}
+                              title="QR details dekhein (any phone camera se readable)"
+                              className="shrink-0 bg-white p-0.5 border border-slate-300 hover:border-blue-600 transition-colors cursor-pointer"
+                            >
+                              <CardQRCode
+                                payload={getJobCardQrPayload(card)}
+                                sizeStyle={{ width: '9mm', height: '9mm' }}
+                              />
+                            </button>
+                          ) : (
+                            <div
+                              title="Save karne par QR yahan banega"
+                              className="shrink-0 flex items-center justify-center border border-dashed border-slate-300 text-[7px] font-mono text-slate-400 text-center leading-tight"
+                              style={{ width: '10.2mm', height: '10.2mm' }}
+                            >
+                              QR
+                            </div>
+                          )}
                         </div>
                       </div>
                     </section>
@@ -1001,14 +1320,61 @@ export default function App() {
           </main>
         )}
 
-        {/* TAB 2: DASHBOARD */}
+        {/* TAB 2: DASHBOARD & REPORTS */}
         {activeTab === 'dashboard' && (
           <main className="flex-1">
-            <DashboardView
-              cards={allUniqueCards}
-              onOpenCard={handleOpenSavedCard}
-              onAddCard={handleAddCard}
-            />
+            <div className="bg-white border-b border-slate-200 px-3 sm:px-6 py-2">
+              <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
+                <div
+                  role="tablist"
+                  aria-label="Dashboard and Reports"
+                  className="inline-flex items-center rounded-md border border-slate-300 bg-slate-50 p-0.5"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={dashboardSubTab === 'overview'}
+                    onClick={() => setDashboardSubTab('overview')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap min-h-[34px] ${
+                      dashboardSubTab === 'overview'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-700 hover:bg-white'
+                    }`}
+                  >
+                    <LayoutDashboard className="w-3.5 h-3.5" />
+                    Dashboard
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={dashboardSubTab === 'reports'}
+                    onClick={() => setDashboardSubTab('reports')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap min-h-[34px] ${
+                      dashboardSubTab === 'reports'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-700 hover:bg-white'
+                    }`}
+                  >
+                    <BarChart3 className="w-3.5 h-3.5" />
+                    Reports (Excel / PDF)
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {dashboardSubTab === 'overview' ? (
+              <DashboardView
+                cards={allUniqueCards}
+                onOpenCard={handleOpenSavedCard}
+                onAddCard={handleAddCard}
+              />
+            ) : (
+              <ReportsView
+                cards={allUniqueCards}
+                companyProfile={companyProfile}
+                onNotify={showToast}
+              />
+            )}
           </main>
         )}
 
@@ -1111,10 +1477,11 @@ export default function App() {
           cards={savedCards}
           initialQuery={searchQuery}
           onOpenCard={handleOpenSavedCard}
+          onOpenInSlot={handleOpenInSlot}
           onDeleteCard={handleDeleteSavedCard}
           onPrintMonth={(cards) => {
             setHistoryOpen(false);
-            openPrintPreview(cards);
+            openPrintPreview(cards, false);
           }}
         />
 

@@ -1,6 +1,8 @@
 import React from 'react';
 import { CompanyProfile, JobCardRecord } from '../types/jobCard';
+import { getJobCardQrPayload } from '../utils/qr';
 import { JobCardSheet } from './JobCardSheet';
+import { CardQRCode } from './CardQRCode';
 
 /** Split cards strictly 2 per A4 portrait page (5 cards = 3 pages; last odd card on upper half only) */
 export function chunkCardsIntoPages(cards: JobCardRecord[]): JobCardRecord[][] {
@@ -20,12 +22,43 @@ interface A4PrintPagesProps {
 }
 
 /**
+ * Small (9mm) plain-text QR positioned OUTSIDE the card border at the upper-right corner
+ * with a clean white quiet zone. Fits inside the 210mm A4 right margin (card ends at 195.94mm).
+ */
+const OutsideCardQR: React.FC<{ card: JobCardRecord }> = ({ card }) => {
+  if (!card.qrCode || !card.qrCode.trim()) return null;
+  const payload = getJobCardQrPayload(card);
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        right: '-10.8mm',
+        top: '0mm',
+        width: '9.4mm',
+        height: '9.4mm',
+        backgroundColor: '#ffffff',
+        padding: '0.2mm',
+        boxSizing: 'border-box',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <CardQRCode
+        payload={payload}
+        sizeStyle={{ width: '9mm', height: '9mm' }}
+      />
+    </div>
+  );
+};
+
+/**
  * SINGLE shared layout engine used by BOTH Print Preview and window.print()!
- * Guarantees 100% identical borders, widths, positions, and pagination:
  * - A4 Portrait: 210mm x 297mm
  * - Card: 180.7mm x 126mm, left: 15.24mm
  * - Upper card: top: 10.16mm
  * - Lower card: top: 160mm
+ * - QR: 9mm at upper-right corner OUTSIDE card border with white quiet zone
  * - Dashed cut line: top: 148.5mm (shown whenever a page has 2 cards)
  * - 1 card: upper half only, lower half completely blank. Never stretched or centered!
  */
@@ -38,14 +71,12 @@ export const A4PrintPages: React.FC<A4PrintPagesProps> = ({
   const pages = chunkCardsIntoPages(cards);
   const totalPages = pages.length;
 
-  // Approximate pixel equivalents at 96dpi for clean outer scaled frame box in preview
-  const pageWidthPx = 793.7; // 210mm
-  const pageHeightPx = 1122.5; // 297mm
+  const pageWidthPx = 793.7; // 210mm at 96dpi
+  const pageHeightPx = 1122.5; // 297mm at 96dpi
 
   return (
     <>
       {pages.map((pair, pageIdx) => {
-        const isLast = pageIdx === totalPages - 1;
         const pageContent = (
           <div
             className={mode === 'print' ? 'print-a4-page' : 'preview-a4-page'}
@@ -77,7 +108,7 @@ export const A4PrintPages: React.FC<A4PrintPagesProps> = ({
                         top: '10.16mm',
                         width: '180.7mm',
                         height: '126mm',
-                        overflow: 'hidden',
+                        overflow: 'visible',
                         boxSizing: 'border-box',
                       }
                     : undefined
@@ -89,6 +120,7 @@ export const A4PrintPages: React.FC<A4PrintPagesProps> = ({
                   companyProfile={companyProfile}
                   variant="print"
                 />
+                <OutsideCardQR card={pair[0]} />
               </div>
             )}
 
@@ -121,7 +153,7 @@ export const A4PrintPages: React.FC<A4PrintPagesProps> = ({
                           top: '160mm',
                           width: '180.7mm',
                           height: '126mm',
-                          overflow: 'hidden',
+                          overflow: 'visible',
                           boxSizing: 'border-box',
                         }
                       : undefined
@@ -133,6 +165,7 @@ export const A4PrintPages: React.FC<A4PrintPagesProps> = ({
                     companyProfile={companyProfile}
                     variant="print"
                   />
+                  <OutsideCardQR card={pair[1]} />
                 </div>
               </>
             )}
@@ -140,16 +173,9 @@ export const A4PrintPages: React.FC<A4PrintPagesProps> = ({
         );
 
         if (mode === 'print') {
-          return (
-            <React.Fragment key={pageIdx}>
-              {pageContent}
-              {/* Ensure TypeScript knows isLast is handled purely by CSS :last-child */}
-              {isLast ? null : null}
-            </React.Fragment>
-          );
+          return <React.Fragment key={pageIdx}>{pageContent}</React.Fragment>;
         }
 
-        // Preview wrapper with page number ABOVE paper (never printed!)
         return (
           <div key={pageIdx} className="flex flex-col items-center gap-2 shrink-0">
             <div className="flex items-center justify-between w-full max-w-[900px] text-xs font-medium text-slate-600 px-1 tabular-nums">

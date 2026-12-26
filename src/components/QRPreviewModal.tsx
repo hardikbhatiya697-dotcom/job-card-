@@ -70,7 +70,7 @@ export const QRPreviewModal: React.FC<QRPreviewModalProps> = ({
             <h3 className="text-sm font-bold text-slate-900 font-display truncate">
               {card.values.jobCardNo || 'Job Card QR'}
             </h3>
-            <p className="text-[11px] text-slate-500">Scan karke card open karein</p>
+            <p className="text-[11px] text-slate-500">Any phone camera se details dikhengi</p>
           </div>
           <button
             type="button"
@@ -93,7 +93,7 @@ export const QRPreviewModal: React.FC<QRPreviewModalProps> = ({
             <div className="w-48 h-48 bg-slate-100 rounded" />
           )}
 
-          <div className="w-full text-center text-[11px] font-mono text-slate-600 bg-slate-50 border border-slate-200 rounded px-2 py-1.5 break-all">
+          <div className="w-full text-left text-[11px] font-mono text-slate-700 bg-slate-50 border border-slate-200 rounded px-2.5 py-2 whitespace-pre-wrap break-words max-h-40 overflow-y-auto leading-snug">
             {payload}
           </div>
 
@@ -104,7 +104,7 @@ export const QRPreviewModal: React.FC<QRPreviewModalProps> = ({
               className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100"
             >
               <Copy className="w-3.5 h-3.5" />
-              Copy Code
+              Copy Details
             </button>
             <button
               type="button"

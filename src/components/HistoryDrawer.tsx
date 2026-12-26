@@ -15,6 +15,7 @@ interface HistoryDrawerProps {
   cards: JobCardRecord[];
   initialQuery?: string;
   onOpenCard: (card: JobCardRecord) => void;
+  onOpenInSlot?: (card: JobCardRecord, slot: 'upper' | 'lower') => void;
   onDeleteCard: (cardId: string) => void;
   onPrintMonth: (cards: JobCardRecord[], monthTitle: string) => void;
 }
@@ -32,6 +33,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
   cards,
   initialQuery = '',
   onOpenCard,
+  onOpenInSlot,
   onDeleteCard,
   onPrintMonth,
 }) => {
@@ -170,18 +172,44 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                           </div>
                         </div>
 
-                        <div className="mt-2 flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onOpenCard(card);
-                              onClose();
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap"
-                          >
-                            <FolderOpen className="w-3.5 h-3.5" />
-                            Open
-                          </button>
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          {onOpenInSlot ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onOpenInSlot(card, 'upper');
+                                  onClose();
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap"
+                              >
+                                <FolderOpen className="w-3.5 h-3.5" />
+                                Upper (1)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onOpenInSlot(card, 'lower');
+                                  onClose();
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors whitespace-nowrap"
+                              >
+                                Lower (2)
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onOpenCard(card);
+                                onClose();
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap"
+                            >
+                              <FolderOpen className="w-3.5 h-3.5" />
+                              Open
+                            </button>
+                          )}
 
                           {isConfirming ? (
                             <div className="inline-flex items-center gap-1.5 ml-auto">

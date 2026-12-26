@@ -7,8 +7,6 @@ import {
   JobCardValues,
   OperationRowValues,
 } from '../types/jobCard';
-import { getJobCardQrPayload } from '../utils/qr';
-import { CardQRCode } from './CardQRCode';
 
 export type SheetVariant = 'screen' | 'print';
 
@@ -29,7 +27,6 @@ interface JobCardSheetProps {
     field: 'machineNo' | 'operatorCode',
     operationName: string
   ) => void;
-  onTapQr?: (card: JobCardRecord) => void;
 }
 
 interface InlineCellProps {
@@ -116,10 +113,8 @@ export const JobCardSheet: React.FC<JobCardSheetProps> = ({
   onChangeValue,
   onChangeOperation,
   onScanOperation,
-  onTapQr,
 }) => {
   const isPrint = variant === 'print';
-  const qrPayload = getJobCardQrPayload(card);
   const { labels } = format;
   const { values } = card;
 
@@ -252,38 +247,18 @@ export const JobCardSheet: React.FC<JobCardSheetProps> = ({
         }}
         className={isPrint ? 'px-[1.8mm] pb-[1.1mm] pt-[1.2mm]' : 'px-3 pt-6 sm:pt-3 pb-2'}
       >
-        {/* Top-Right Format No.: P/PR/02,Rev.01 (shifted cleanly left of QR code) */}
+        {/* Top-Right Format No.: P/PR/02,Rev.01 — exact master PDF position */}
         <div
           style={{
             position: 'absolute',
-            top: isPrint ? '1.1mm' : '5px',
-            right: isPrint ? '11.4mm' : '52px',
+            top: isPrint ? '0.9mm' : '4px',
+            right: isPrint ? '1.8mm' : '10px',
           }}
           className={`font-normal text-black whitespace-nowrap ${
-            isPrint ? 'text-[7.0pt] leading-none' : 'text-[10px] sm:text-[11.5px] leading-none'
+            isPrint ? 'text-[7.2pt] leading-none' : 'text-[10px] sm:text-[12px] leading-none'
           }`}
         >
           {formatLine}
-        </div>
-
-        {/* Unique Job Card QR Code inside header corner — zero overlap with any box */}
-        <div
-          style={{
-            position: 'absolute',
-            top: isPrint ? '0.6mm' : '4px',
-            right: isPrint ? '0.9mm' : '6px',
-          }}
-        >
-          <CardQRCode
-            payload={qrPayload}
-            sizeStyle={
-              isPrint
-                ? { width: '9.0mm', height: '9.0mm' }
-                : { width: '36px', height: '36px' }
-            }
-            title="QR code dekhein / download karein"
-            onClick={!isPrint && onTapQr ? () => onTapQr(card) : undefined}
-          />
         </div>
 
         {/* Left: Company Name + optional uploaded logo */}

@@ -152,7 +152,7 @@ export function createBlankRecord(format: JobCardFormat): JobCardRecord {
   const id = generateId('jc');
   return {
     id,
-    qrCode: `LPJC:${id}`,
+    qrCode: '',
     values: createEmptyValues(),
     operations: snapshot.operations.map((op) => ({
       rowId: op.id,
@@ -174,7 +174,7 @@ export function cloneCardAsNew(source: JobCardRecord): JobCardRecord {
   const id = generateId('jc');
   return {
     id,
-    qrCode: `LPJC:${id}`,
+    qrCode: '',
     values: {
       ...source.values,
       jobCardNo: source.values.jobCardNo ? `${source.values.jobCardNo} (Copy)` : '',
