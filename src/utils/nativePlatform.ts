@@ -25,22 +25,66 @@ export async function printA4Document(): Promise<'native' | 'web'> {
       return 'web';
     }
 
-    // Inline exact A4 portrait print stylesheet so Android PrintManager prints 100% scale, no margins
+    // Inline exact A4 portrait print stylesheet (pure mm, zero zoom, zero margins) for Android PrintManager
     const fullHtml = `<!doctype html>
 <html>
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <style>
     @page { size: A4 portrait; margin: 0; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-    html, body { margin: 0 !important; padding: 0 !important; width: 210mm !important; background: #ffffff !important; font-family: Arial, Helvetica, sans-serif; color: #000000; }
-    .print-a4-page { position: relative; width: 210mm; height: 297mm; overflow: hidden; background: #ffffff; page-break-after: always; break-after: page; }
+    html, body {
+      margin: 0 !important;
+      padding: 0 !important;
+      width: 210mm !important;
+      zoom: 1 !important;
+      transform: none !important;
+      background: #ffffff !important;
+      font-family: Arial, Helvetica, sans-serif;
+      color: #000000;
+      -webkit-text-size-adjust: none !important;
+      text-size-adjust: none !important;
+    }
+    .print-a4-page {
+      position: relative;
+      width: 210mm;
+      height: 297mm;
+      margin: 0;
+      padding: 0;
+      zoom: 1;
+      transform: none;
+      overflow: hidden;
+      background: #ffffff;
+      page-break-inside: avoid;
+      break-inside: avoid;
+      page-break-after: always;
+      break-after: page;
+    }
     .print-a4-page:last-child { page-break-after: auto; break-after: auto; }
-    .print-card-slot { position: absolute; left: 15.24mm; width: 180.7mm; height: 126mm; overflow: visible !important; }
+    .print-card-slot {
+      position: absolute;
+      left: 15.24mm;
+      width: 180.7mm;
+      height: 126mm;
+      zoom: 1;
+      transform: none;
+      overflow: visible !important;
+      background: #ffffff;
+    }
     .print-card-top { top: 10.16mm; }
     .print-card-bottom { top: 160mm; }
-    .print-cut-line { position: absolute; left: 0; top: 148.5mm; width: 210mm; border-top: 0.35mm dashed #333333; }
-    .no-print { display: none !important; }
+    .print-cut-line {
+      position: absolute;
+      left: 0;
+      top: 148.5mm;
+      width: 210mm;
+      border-top: 0.35mm dashed #333333;
+      margin: 0;
+      padding: 0;
+    }
+    svg { display: block; width: 100%; height: 100%; }
+    .no-print, header, footer, nav, button { display: none !important; }
   </style>
 </head>
 <body>${printRoot.innerHTML}</body>

@@ -88,7 +88,7 @@
   display: none;
 }
 
-/* STRICT A4 PORTRAIT PRINT ENGINE: 2 cards per page (180.7mm x 126mm) */
+/* STRICT A4 PORTRAIT PRINT ENGINE: 210mm x 297mm, 2 cards per page (180.7mm x 126mm) */
 @page {
   size: A4 portrait;
   margin: 0;
@@ -101,13 +101,19 @@
     height: auto !important;
     margin: 0 !important;
     padding: 0 !important;
+    zoom: 1 !important;
+    transform: none !important;
     background: #ffffff !important;
     overflow: visible !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
 
-  .no-print {
+  .no-print,
+  header,
+  footer,
+  nav,
+  button {
     display: none !important;
   }
 
@@ -116,15 +122,19 @@
     width: 210mm !important;
     margin: 0 !important;
     padding: 0 !important;
+    zoom: 1 !important;
+    transform: none !important;
     background: #ffffff !important;
   }
 
   .print-a4-page {
     position: relative !important;
     width: 210mm !important;
-    height: 296.5mm !important;
+    height: 297mm !important;
     margin: 0 !important;
     padding: 0 !important;
+    zoom: 1 !important;
+    transform: none !important;
     overflow: hidden !important;
     background: #ffffff !important;
     box-sizing: border-box !important;
@@ -145,6 +155,8 @@
     left: 15.24mm !important;
     width: 180.7mm !important;
     height: 126mm !important;
+    zoom: 1 !important;
+    transform: none !important;
     overflow: visible !important;
     box-sizing: border-box !important;
     background: #ffffff !important;
@@ -170,6 +182,7 @@
 
   .jobcard-sheet * {
     box-shadow: none !important;
+    outline: none !important;
   }
 }
 
