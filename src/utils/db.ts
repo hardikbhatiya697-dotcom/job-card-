@@ -1,8 +1,10 @@
 import {
+  CardVersionEntry,
   CompanyProfile,
   JobCardFormat,
   JobCardRecord,
   RecentActivityItem,
+  SyncQueueItem,
 } from '../types/jobCard';
 import {
   loadCompanyProfile,
@@ -13,17 +15,24 @@ import {
 } from './storage';
 
 const DB_NAME = 'leakproof_jobcard_pro_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_KV = 'kv';
 const STORE_CARDS = 'cards';
 const STORE_WORKSPACE = 'workspace';
+const STORE_SYNC_QUEUE = 'syncQueue';
+const STORE_RECYCLE_BIN = 'recycleBin';
+const STORE_VERSION_HISTORY = 'versionHistory';
 
 const KV_KEYS = {
   FORMAT: 'format',
   PROFILE: 'companyProfile',
   RECENT: 'recentActivity',
   LAST_BACKUP: 'lastBackupAt',
+  LAST_AUTO_BACKUP_DAY: 'lastAutoBackupDay',
   BACKUP_DISMISSED_DAY: 'backupDismissedDay',
+  COMPANY_CODE: 'companyCode',
+  DEVICE_ID: 'deviceId',
+  LAST_SYNCED_AT: 'lastSyncedAt',
   MIGRATED: 'migratedFromLocalStorageV1',
 } as const;
 
@@ -47,6 +56,15 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_WORKSPACE)) {
         db.createObjectStore(STORE_WORKSPACE, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_SYNC_QUEUE)) {
+        db.createObjectStore(STORE_SYNC_QUEUE, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_RECYCLE_BIN)) {
+        db.createObjectStore(STORE_RECYCLE_BIN, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_VERSION_HISTORY)) {
+        db.createObjectStore(STORE_VERSION_HISTORY, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -103,13 +121,39 @@ async function replaceStore<T extends { id: string }>(
   });
 }
 
+function makeDeviceId(): string {
+  const short = Math.random().toString(36).slice(2, 8).toUpperCase();
+  const isAndroid =
+    typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
+  return `${isAndroid ? 'AND' : 'WEB'}-${short}`;
+}
+
+export const RECYCLE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+export function pruneExpiredRecycleBin(items: JobCardRecord[]): JobCardRecord[] {
+  const cutoff = Date.now() - RECYCLE_RETENTION_MS;
+  return items.filter((item) => {
+    const ms =
+      item.deletedAtMs || (item.deletedAt ? new Date(item.deletedAt).getTime() : 0);
+    if (!ms || Number.isNaN(ms)) return true;
+    return ms >= cutoff;
+  });
+}
+
 export interface HydratedState {
   format: JobCardFormat;
   companyProfile: CompanyProfile;
   savedCards: JobCardRecord[];
   workspaceCards: JobCardRecord[];
   recentActivity: RecentActivityItem[];
+  syncQueue: SyncQueueItem[];
+  recycleBin: JobCardRecord[];
+  versionHistory: CardVersionEntry[];
+  companyCode: string;
+  deviceId: string;
+  lastSyncedAt: string | null;
   lastBackupAt: string | null;
+  lastAutoBackupDay: string | null;
   backupDismissedDay: string | null;
 }
 
@@ -139,20 +183,56 @@ export async function hydrateFromIndexedDb(): Promise<HydratedState> {
       await kvSet(KV_KEYS.MIGRATED, true);
     }
 
-    const [format, companyProfile, savedCards, workspaceCards, recentActivity, lastBackupAt, backupDismissedDay] =
-      await Promise.all([
-        kvGet<JobCardFormat>(KV_KEYS.FORMAT),
-        kvGet<CompanyProfile>(KV_KEYS.PROFILE),
-        getAllFromStore<JobCardRecord>(STORE_CARDS),
-        getAllFromStore<JobCardRecord>(STORE_WORKSPACE),
-        kvGet<RecentActivityItem[]>(KV_KEYS.RECENT),
-        kvGet<string>(KV_KEYS.LAST_BACKUP),
-        kvGet<string>(KV_KEYS.BACKUP_DISMISSED_DAY),
-      ]);
+    let deviceId = await kvGet<string>(KV_KEYS.DEVICE_ID);
+    if (!deviceId) {
+      deviceId = makeDeviceId();
+      await kvSet(KV_KEYS.DEVICE_ID, deviceId);
+    }
+
+    const [
+      format,
+      companyProfile,
+      savedCards,
+      workspaceCards,
+      recentActivity,
+      syncQueue,
+      rawRecycleBin,
+      versionHistory,
+      companyCode,
+      lastSyncedAt,
+      lastBackupAt,
+      lastAutoBackupDay,
+      backupDismissedDay,
+    ] = await Promise.all([
+      kvGet<JobCardFormat>(KV_KEYS.FORMAT),
+      kvGet<CompanyProfile>(KV_KEYS.PROFILE),
+      getAllFromStore<JobCardRecord>(STORE_CARDS),
+      getAllFromStore<JobCardRecord>(STORE_WORKSPACE),
+      kvGet<RecentActivityItem[]>(KV_KEYS.RECENT),
+      getAllFromStore<SyncQueueItem>(STORE_SYNC_QUEUE),
+      getAllFromStore<JobCardRecord>(STORE_RECYCLE_BIN),
+      getAllFromStore<CardVersionEntry>(STORE_VERSION_HISTORY),
+      kvGet<string>(KV_KEYS.COMPANY_CODE),
+      kvGet<string>(KV_KEYS.LAST_SYNCED_AT),
+      kvGet<string>(KV_KEYS.LAST_BACKUP),
+      kvGet<string>(KV_KEYS.LAST_AUTO_BACKUP_DAY),
+      kvGet<string>(KV_KEYS.BACKUP_DISMISSED_DAY),
+    ]);
 
     const sortedSaved = [...savedCards].sort((a, b) =>
       (b.updatedAt || '').localeCompare(a.updatedAt || '')
     );
+    const prunedRecycle = pruneExpiredRecycleBin(rawRecycleBin).sort((a, b) =>
+      (b.deletedAt || '').localeCompare(a.deletedAt || '')
+    );
+    if (prunedRecycle.length !== rawRecycleBin.length) {
+      await replaceStore(STORE_RECYCLE_BIN, prunedRecycle);
+    }
+
+    const sortedQueue = [...syncQueue].sort((a, b) => a.queuedAtMs - b.queuedAtMs);
+    const sortedHistory = [...versionHistory]
+      .sort((a, b) => b.savedAt.localeCompare(a.savedAt))
+      .slice(0, 150);
 
     return {
       format: format ?? fallbackFormat,
@@ -160,7 +240,14 @@ export async function hydrateFromIndexedDb(): Promise<HydratedState> {
       savedCards: sortedSaved,
       workspaceCards,
       recentActivity: (recentActivity ?? fallbackRecent).slice(0, 20),
+      syncQueue: sortedQueue,
+      recycleBin: prunedRecycle,
+      versionHistory: sortedHistory,
+      companyCode: companyCode ?? '',
+      deviceId,
+      lastSyncedAt: lastSyncedAt ?? null,
       lastBackupAt: lastBackupAt ?? null,
+      lastAutoBackupDay: lastAutoBackupDay ?? null,
       backupDismissedDay: backupDismissedDay ?? null,
     };
   } catch {
@@ -170,7 +257,14 @@ export async function hydrateFromIndexedDb(): Promise<HydratedState> {
       savedCards: fallbackSaved,
       workspaceCards: fallbackWorkspace,
       recentActivity: fallbackRecent,
+      syncQueue: [],
+      recycleBin: [],
+      versionHistory: [],
+      companyCode: '',
+      deviceId: makeDeviceId(),
+      lastSyncedAt: null,
       lastBackupAt: null,
+      lastAutoBackupDay: null,
       backupDismissedDay: null,
     };
   }
@@ -180,7 +274,7 @@ export async function dbSaveFormat(format: JobCardFormat): Promise<void> {
   try {
     await kvSet(KV_KEYS.FORMAT, format);
   } catch {
-    // fallback handled by localStorage mirror in App
+    // ignore
   }
 }
 
@@ -216,9 +310,57 @@ export async function dbSaveRecent(items: RecentActivityItem[]): Promise<void> {
   }
 }
 
+export async function dbSaveSyncQueue(items: SyncQueueItem[]): Promise<void> {
+  try {
+    await replaceStore(STORE_SYNC_QUEUE, items);
+  } catch {
+    // ignore
+  }
+}
+
+export async function dbSaveRecycleBin(items: JobCardRecord[]): Promise<void> {
+  try {
+    await replaceStore(STORE_RECYCLE_BIN, pruneExpiredRecycleBin(items));
+  } catch {
+    // ignore
+  }
+}
+
+export async function dbSaveVersionHistory(items: CardVersionEntry[]): Promise<void> {
+  try {
+    await replaceStore(STORE_VERSION_HISTORY, items.slice(0, 150));
+  } catch {
+    // ignore
+  }
+}
+
+export async function dbSaveCompanyCode(code: string): Promise<void> {
+  try {
+    await kvSet(KV_KEYS.COMPANY_CODE, code);
+  } catch {
+    // ignore
+  }
+}
+
+export async function dbSaveLastSyncedAt(iso: string): Promise<void> {
+  try {
+    await kvSet(KV_KEYS.LAST_SYNCED_AT, iso);
+  } catch {
+    // ignore
+  }
+}
+
 export async function dbSaveLastBackupAt(iso: string): Promise<void> {
   try {
     await kvSet(KV_KEYS.LAST_BACKUP, iso);
+  } catch {
+    // ignore
+  }
+}
+
+export async function dbSaveLastAutoBackupDay(dayStr: string): Promise<void> {
+  try {
+    await kvSet(KV_KEYS.LAST_AUTO_BACKUP_DAY, dayStr);
   } catch {
     // ignore
   }

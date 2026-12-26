@@ -25,18 +25,22 @@ import {
 } from 'lucide-react';
 import {
   AppTab,
+  CardVersionEntry,
   CompanyProfile,
   JobCardFormat,
   JobCardRecord,
   JobCardValues,
   OperationRowValues,
   RecentActivityItem,
+  SyncQueueItem,
+  SyncStatus,
 } from './types/jobCard';
 import {
   cloneCardAsNew,
   cloneFormat,
   createBlankRecord,
   createDefaultFormat,
+  generateId,
 } from './data/defaultFormat';
 import {
   exportFullBackup,
@@ -56,15 +60,30 @@ import {
 import {
   dbSaveBackupDismissedDay,
   dbSaveCards,
+  dbSaveCompanyCode,
   dbSaveFormat,
+  dbSaveLastAutoBackupDay,
   dbSaveLastBackupAt,
+  dbSaveLastSyncedAt,
   dbSaveProfile,
   dbSaveRecent,
+  dbSaveRecycleBin,
+  dbSaveSyncQueue,
+  dbSaveVersionHistory,
   dbSaveWorkspace,
   getTodayDayString,
   hydrateFromIndexedDb,
   isBackupDueToday,
 } from './utils/db';
+import { testFirestoreConnection } from './utils/firebase';
+import {
+  buildVersionEntry,
+  ensureCompanyDoc,
+  mergeRemoteIntoLocal,
+  processSyncQueue,
+  subscribeToCompanyCards,
+} from './utils/syncEngine';
+import { printA4Document } from './utils/nativePlatform';
 import { buildCardDetailsQrText, findCardByScan, getJobCardQrPayload } from './utils/qr';
 import { getUniqueCards } from './utils/analytics';
 import { JobCardSheet } from './components/JobCardSheet';
@@ -79,6 +98,8 @@ import { FormatEditView } from './components/FormatEditView';
 import { CompanyProfileView } from './components/CompanyProfileView';
 import { ScannerModal, ScanMode } from './components/ScannerModal';
 import { QRPreviewModal } from './components/QRPreviewModal';
+import { CompanyCodeModal } from './components/CompanyCodeModal';
+import { SyncStatusBadge } from './components/SyncStatusBadge';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
@@ -131,8 +152,28 @@ export default function App() {
     loadRecentActivity()
   );
 
-  // Daily backup reminder state (persisted in IndexedDB)
+  // Offline-first Sync, Conflict History & 30-day Recycle Bin state
+  const [companyCode, setCompanyCode] = useState('');
+  const [companyCodeModalOpen, setCompanyCodeModalOpen] = useState(false);
+  const [deviceId, setDeviceId] = useState('WEB-LOCAL');
+  const [syncQueue, setSyncQueue] = useState<SyncQueueItem[]>([]);
+  const [recycleBin, setRecycleBin] = useState<JobCardRecord[]>([]);
+  const [versionHistory, setVersionHistory] = useState<CardVersionEntry[]>([]);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(
+    typeof navigator !== 'undefined' && navigator.onLine ? 'synced' : 'offline'
+  );
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [, setLastSyncedAt] = useState<string | null>(null);
+  const syncInFlightRef = useRef(false);
+  const savedCardsRef = useRef<JobCardRecord[]>([]);
+  const recycleBinRef = useRef<JobCardRecord[]>([]);
+  const syncQueueRef = useRef<SyncQueueItem[]>([]);
+
+  // Daily backup & auto-backup state (persisted in IndexedDB)
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(null);
+  const [lastAutoBackupDay, setLastAutoBackupDay] = useState<string | null>(null);
   const [backupDismissedDay, setBackupDismissedDay] = useState<string | null>(null);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -140,7 +181,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
 
-  // Print queue shared identically by PrintPreviewModal & window.print()
+  // Print queue shared identically by PrintPreviewModal & window.print() / native APK print
   const [printQueue, setPrintQueue] = useState<JobCardRecord[]>([]);
   const [previewOpen, setPreviewOpen] = useState(false);
 
@@ -158,6 +199,32 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
   }, []);
 
+  // Keep fresh refs for async sync callbacks
+  useEffect(() => {
+    savedCardsRef.current = savedCards;
+  }, [savedCards]);
+  useEffect(() => {
+    recycleBinRef.current = recycleBin;
+  }, [recycleBin]);
+  useEffect(() => {
+    syncQueueRef.current = syncQueue;
+  }, [syncQueue]);
+
+  // Listen to browser online/offline transitions
+  useEffect(() => {
+    const goOnline = () => setIsOnline(true);
+    const goOffline = () => {
+      setIsOnline(false);
+      setSyncStatus('offline');
+    };
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
   // Hydrate offline IndexedDB once on boot (auto-migrates any legacy localStorage records)
   useEffect(() => {
     let active = true;
@@ -173,9 +240,25 @@ export default function App() {
       setWorkspaceCards(nextWorkspace);
       setCardCountMode(nextWorkspace.length >= 2 ? 2 : 1);
       setRecentActivity(state.recentActivity);
+      setSyncQueue(state.syncQueue);
+      setRecycleBin(state.recycleBin);
+      setVersionHistory(state.versionHistory);
+      setCompanyCode(state.companyCode);
+      setDeviceId(state.deviceId);
+      setLastSyncedAt(state.lastSyncedAt);
       setLastBackupAt(state.lastBackupAt);
+      setLastAutoBackupDay(state.lastAutoBackupDay);
       setBackupDismissedDay(state.backupDismissedDay);
       setDbReady(true);
+
+      // Ask ONCE for Company Code if not set and not skipped yet
+      const skipped = localStorage.getItem('lpjc_company_code_skipped') === '1';
+      if (!state.companyCode && !skipped) {
+        setCompanyCodeModalOpen(true);
+      }
+
+      // Startup Firestore connectivity probe (non-blocking)
+      void testFirestoreConnection();
     });
     return () => {
       active = false;
@@ -213,20 +296,269 @@ export default function App() {
     saveRecentActivity(recentActivity);
   }, [recentActivity, dbReady]);
 
+  useEffect(() => {
+    if (!dbReady) return;
+    void dbSaveSyncQueue(syncQueue);
+  }, [syncQueue, dbReady]);
+
+  useEffect(() => {
+    if (!dbReady) return;
+    void dbSaveRecycleBin(recycleBin);
+  }, [recycleBin, dbReady]);
+
+  useEffect(() => {
+    if (!dbReady) return;
+    void dbSaveVersionHistory(versionHistory);
+  }, [versionHistory, dbReady]);
+
+  // Queue an offline mutation (upsert / delete / restore / purge)
+  const enqueueSync = useCallback(
+    (
+      action: SyncQueueItem['action'],
+      cardId: string,
+      cardSnapshot?: JobCardRecord,
+      overrideCode?: string
+    ) => {
+      const code = overrideCode ?? companyCode;
+      if (!code) return;
+      const now = new Date();
+      const item: SyncQueueItem = {
+        id: generateId('sq'),
+        cardId,
+        companyCode: code,
+        action,
+        cardSnapshot,
+        queuedAt: now.toISOString(),
+        queuedAtMs: now.getTime(),
+        attempts: 0,
+      };
+      setSyncQueue((prev) => {
+        // Deduplicate queued upsert for same cardId so latest snapshot uploads cleanly
+        const filtered =
+          action === 'upsert'
+            ? prev.filter((q) => !(q.cardId === cardId && q.action === 'upsert'))
+            : prev;
+        return [...filtered, item];
+      });
+    },
+    [companyCode]
+  );
+
+  // Flush queued changes to Firestore whenever online & Company Code is set
+  const flushSyncQueue = useCallback(async () => {
+    if (!dbReady || !companyCode || !isOnline || syncInFlightRef.current) return;
+    const pending = syncQueueRef.current;
+    if (pending.length === 0) {
+      setSyncStatus('synced');
+      return;
+    }
+
+    syncInFlightRef.current = true;
+    setSyncStatus('syncing');
+    try {
+      await ensureCompanyDoc(companyCode, companyProfile.name, deviceId);
+      const result = await processSyncQueue(companyCode, deviceId, pending);
+      setSyncQueue(result.remainingQueue);
+
+      if (result.resolvedConflicts.length > 0) {
+        setVersionHistory((prev) =>
+          [...result.resolvedConflicts, ...prev].slice(0, 150)
+        );
+      }
+
+      const syncedSet = new Set(result.syncedCardIds);
+      const winnerMap = new Map(result.remoteWinners.map((c) => [c.id, c]));
+
+      if (syncedSet.size > 0 || winnerMap.size > 0) {
+        setSavedCards((prev) =>
+          prev
+            .map((c) => {
+              if (winnerMap.has(c.id)) return winnerMap.get(c.id)!;
+              if (syncedSet.has(c.id)) return { ...c, syncPending: false };
+              return c;
+            })
+            .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+        );
+        if (winnerMap.size > 0) {
+          setWorkspaceCards((prev) =>
+            prev.map((c) => winnerMap.get(c.id) ?? c)
+          );
+          showToast('Sync conflict resolve hua — purana version History mein safe hai');
+        }
+      }
+
+      if (result.hadError) {
+        setSyncStatus('error');
+      } else {
+        const now = new Date().toISOString();
+        setLastSyncedAt(now);
+        void dbSaveLastSyncedAt(now);
+        setSyncStatus('synced');
+      }
+    } catch {
+      setSyncStatus('error');
+    } finally {
+      syncInFlightRef.current = false;
+    }
+  }, [companyCode, companyProfile.name, dbReady, deviceId, isOnline, showToast]);
+
+  // Trigger queue upload when coming online or when queue gets new items
+  useEffect(() => {
+    if (!dbReady || !companyCode) return;
+    if (!isOnline) {
+      setSyncStatus('offline');
+      return;
+    }
+    if (syncQueue.length > 0) {
+      const timer = window.setTimeout(() => {
+        void flushSyncQueue();
+      }, 350);
+      return () => window.clearTimeout(timer);
+    }
+  }, [companyCode, dbReady, flushSyncQueue, isOnline, syncQueue.length]);
+
+  // Subscribe to real-time Firestore downloads for all devices sharing this Company Code
+  useEffect(() => {
+    if (!dbReady || !companyCode) return;
+    if (!isOnline) {
+      setSyncStatus('offline');
+      return;
+    }
+
+    setSyncStatus('syncing');
+    void ensureCompanyDoc(companyCode, companyProfile.name, deviceId).catch(() => {
+      // handled cleanly by snapshot error callback / offline fallback
+    });
+
+    const unsubscribe = subscribeToCompanyCards(
+      companyCode,
+      (remoteCards, fromCache) => {
+        const pendingIds = new Set(syncQueueRef.current.map((q) => q.cardId));
+        const merged = mergeRemoteIntoLocal(
+          savedCardsRef.current,
+          recycleBinRef.current,
+          remoteCards,
+          pendingIds,
+          companyCode
+        );
+        if (merged.changed) {
+          setSavedCards(merged.nextSavedCards);
+          setRecycleBin(merged.nextRecycleBin);
+        }
+        if (merged.newConflicts.length > 0) {
+          setVersionHistory((prev) =>
+            [...merged.newConflicts, ...prev].slice(0, 150)
+          );
+          showToast('Dusre device se update mila — purana version History mein safe hai');
+        }
+        if (!fromCache && syncQueueRef.current.length === 0) {
+          const now = new Date().toISOString();
+          setLastSyncedAt(now);
+          void dbSaveLastSyncedAt(now);
+          setSyncStatus('synced');
+        } else if (fromCache && !navigator.onLine) {
+          setSyncStatus('offline');
+        } else {
+          setSyncStatus('synced');
+        }
+      },
+      () => {
+        setSyncStatus(navigator.onLine ? 'error' : 'offline');
+      }
+    );
+
+    return () => unsubscribe();
+  }, [companyCode, companyProfile.name, dbReady, deviceId, isOnline, showToast]);
+
+  const handleSaveCompanyCode = useCallback(
+    (code: string) => {
+      setCompanyCode(code);
+      void dbSaveCompanyCode(code);
+      localStorage.removeItem('lpjc_company_code_skipped');
+      setCompanyCodeModalOpen(false);
+      // Queue existing local cards so first-time connection uploads everything
+      const now = new Date();
+      setSyncQueue((prev) => {
+        const existingIds = new Set(prev.map((q) => `${q.action}:${q.cardId}`));
+        const additions: SyncQueueItem[] = [];
+        for (const card of savedCardsRef.current) {
+          if (!existingIds.has(`upsert:${card.id}`)) {
+            additions.push({
+              id: generateId('sq'),
+              cardId: card.id,
+              companyCode: code,
+              action: 'upsert',
+              cardSnapshot: card,
+              queuedAt: now.toISOString(),
+              queuedAtMs: now.getTime(),
+              attempts: 0,
+            });
+          }
+        }
+        return [...prev, ...additions];
+      });
+      showToast(`Company Code ${code} connect ho gaya! Sync chalu hai.`);
+    },
+    [showToast]
+  );
+
+  const handleSkipCompanyCode = useCallback(() => {
+    localStorage.setItem('lpjc_company_code_skipped', '1');
+    setCompanyCodeModalOpen(false);
+    showToast('Offline mode active — kabhi bhi top bar se Company Code daal sakte hain');
+  }, [showToast]);
+
   const showBackupReminder =
     dbReady && isBackupDueToday(lastBackupAt, backupDismissedDay, savedCards.length);
 
   const handleMarkBackupDone = useCallback(() => {
     const now = new Date().toISOString();
+    const today = getTodayDayString();
     setLastBackupAt(now);
+    setLastAutoBackupDay(today);
     void dbSaveLastBackupAt(now);
+    void dbSaveLastAutoBackupDay(today);
   }, []);
 
   const handleQuickDailyBackup = useCallback(() => {
-    exportFullBackup(format, companyProfile, savedCards, recentActivity);
+    exportFullBackup(format, companyProfile, savedCards, recentActivity, recycleBin);
     handleMarkBackupDone();
     showToast('Aaj ka backup download ho gaya!');
-  }, [companyProfile, format, handleMarkBackupDone, recentActivity, savedCards, showToast]);
+  }, [
+    companyProfile,
+    format,
+    handleMarkBackupDone,
+    recentActivity,
+    recycleBin,
+    savedCards,
+    showToast,
+  ]);
+
+  // Automatic backup JSON file ONCE a day (second safety copy alongside IndexedDB + Firestore)
+  useEffect(() => {
+    if (!dbReady || savedCards.length === 0) return;
+    const today = getTodayDayString();
+    if (lastAutoBackupDay === today) return;
+    const timer = window.setTimeout(() => {
+      exportFullBackup(format, companyProfile, savedCards, recentActivity, recycleBin);
+      const now = new Date().toISOString();
+      setLastBackupAt(now);
+      setLastAutoBackupDay(today);
+      void dbSaveLastBackupAt(now);
+      void dbSaveLastAutoBackupDay(today);
+      showToast('Daily auto-backup JSON file save ho gayi!');
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [
+    companyProfile,
+    dbReady,
+    format,
+    lastAutoBackupDay,
+    recentActivity,
+    recycleBin,
+    savedCards,
+    showToast,
+  ]);
 
   const handleDismissBackupToday = useCallback(() => {
     const today = getTodayDayString();
@@ -251,20 +583,45 @@ export default function App() {
     []
   );
 
-  // Upsert one or more cards into History:
-  // - Keeps exact same card ID when editing a saved card
-  // - Regenerates plain-text QR payload with ALL filled details on EVERY save
-  // - Refreshes workspaceCards & clears dirty flag immediately
+  // Upsert one or more cards into IndexedDB first, preserve old version if edited,
+  // refresh plain-text QR payload, and queue upload for Firestore auto-sync.
   const upsertSavedCards = useCallback(
     (cardsToSave: JobCardRecord[]): JobCardRecord[] => {
-      const now = new Date().toISOString();
-      const refreshed: JobCardRecord[] = cardsToSave.map((card) => ({
-        ...card,
-        qrCode: buildCardDetailsQrText(card),
-        formatSnapshot: cloneFormat(card.formatSnapshot),
-        updatedAt: now,
-      }));
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+      const prevMap = new Map(savedCardsRef.current.map((c) => [c.id, c]));
+      const oldVersions: CardVersionEntry[] = [];
+
+      const refreshed: JobCardRecord[] = cardsToSave.map((card) => {
+        const previous = prevMap.get(card.id);
+        if (previous) {
+          oldVersions.push(
+            buildVersionEntry(
+              previous,
+              companyCode || 'LOCAL',
+              'edit',
+              previous.updatedByDevice || deviceId
+            )
+          );
+        }
+        return {
+          ...card,
+          qrCode: buildCardDetailsQrText(card),
+          formatSnapshot: cloneFormat(card.formatSnapshot),
+          updatedAt: now,
+          updatedAtMs: nowMs,
+          updatedByDevice: deviceId,
+          version: (previous?.version || card.version || 0) + 1,
+          deletedAt: '',
+          deletedAtMs: 0,
+          syncPending: Boolean(companyCode),
+        };
+      });
       const refreshedMap = new Map(refreshed.map((c) => [c.id, c]));
+
+      if (oldVersions.length > 0) {
+        setVersionHistory((prev) => [...oldVersions, ...prev].slice(0, 150));
+      }
 
       setSavedCards((prev) => {
         const map = new Map(prev.map((c) => [c.id, c]));
@@ -272,7 +629,7 @@ export default function App() {
           map.set(card.id, card);
         }
         return Array.from(map.values()).sort((a, b) =>
-          b.updatedAt.localeCompare(a.updatedAt)
+          (b.updatedAt || '').localeCompare(a.updatedAt || '')
         );
       });
 
@@ -286,9 +643,15 @@ export default function App() {
         return next;
       });
 
+      if (companyCode) {
+        for (const card of refreshed) {
+          enqueueSync('upsert', card.id, card);
+        }
+      }
+
       return refreshed;
     },
-    []
+    [companyCode, deviceId, enqueueSync]
   );
 
   // Deduplicated pool of all saved + active workspace cards for live Dashboard & Reports
@@ -356,7 +719,7 @@ export default function App() {
         showToast('Print dialog mein Destination "Save as PDF" chunein');
       }
       window.setTimeout(() => {
-        window.print();
+        void printA4Document();
       }, 120);
     },
     [recordRecent, showToast, upsertSavedCards]
@@ -564,12 +927,95 @@ export default function App() {
     [format, showToast]
   );
 
+  // Soft-delete into 30-day Recycle Bin (syncs across devices & keeps history copy)
   const handleDeleteSavedCard = useCallback(
     (cardId: string) => {
+      const target = savedCardsRef.current.find((c) => c.id === cardId);
       setSavedCards((prev) => prev.filter((c) => c.id !== cardId));
-      showToast('Saved card delete ho gaya');
+      if (!target) {
+        showToast('Saved card delete ho gaya');
+        return;
+      }
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+      const softDeleted: JobCardRecord = {
+        ...target,
+        deletedAt: now,
+        deletedAtMs: nowMs,
+        updatedAt: now,
+        updatedAtMs: nowMs,
+        updatedByDevice: deviceId,
+        version: (target.version || 1) + 1,
+        syncPending: Boolean(companyCode),
+      };
+      setRecycleBin((prev) => [softDeleted, ...prev.filter((c) => c.id !== cardId)]);
+      setVersionHistory((prev) =>
+        [buildVersionEntry(target, companyCode || 'LOCAL', 'delete', deviceId), ...prev].slice(
+          0,
+          150
+        )
+      );
+      if (companyCode) {
+        enqueueSync('delete', cardId, softDeleted);
+      }
+      showToast('Card 30-day Recycle Bin mein bhej diya gaya');
     },
-    [showToast]
+    [companyCode, deviceId, enqueueSync, showToast]
+  );
+
+  const handleRestoreDeleted = useCallback(
+    (card: JobCardRecord) => {
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+      const restored: JobCardRecord = {
+        ...card,
+        deletedAt: '',
+        deletedAtMs: 0,
+        updatedAt: now,
+        updatedAtMs: nowMs,
+        updatedByDevice: deviceId,
+        version: (card.version || 1) + 1,
+        syncPending: Boolean(companyCode),
+      };
+      setRecycleBin((prev) => prev.filter((c) => c.id !== card.id));
+      setSavedCards((prev) =>
+        [restored, ...prev.filter((c) => c.id !== card.id)].sort((a, b) =>
+          (b.updatedAt || '').localeCompare(a.updatedAt || '')
+        )
+      );
+      if (companyCode) {
+        enqueueSync('restore', card.id, restored);
+      }
+      showToast('Card Recycle Bin se wapas restore ho gaya!');
+    },
+    [companyCode, deviceId, enqueueSync, showToast]
+  );
+
+  const handlePurgeDeleted = useCallback(
+    (cardId: string) => {
+      setRecycleBin((prev) => prev.filter((c) => c.id !== cardId));
+      if (companyCode) {
+        enqueueSync('purge', cardId);
+      }
+      showToast('Card permanently delete ho gaya');
+    },
+    [companyCode, enqueueSync, showToast]
+  );
+
+  const handleRestoreVersion = useCallback(
+    (entry: CardVersionEntry) => {
+      const [restored] = upsertSavedCards([
+        { ...entry.snapshot, id: entry.cardId },
+      ]);
+      setWorkspaceCards((prev) => {
+        const exists = prev.some((c) => c.id === restored.id);
+        if (exists) return prev.map((c) => (c.id === restored.id ? restored : c));
+        return [restored, ...prev];
+      });
+      setActiveTab('home');
+      showToast('Purana version restore ho gaya!');
+    },
+    [showToast, upsertSavedCards]
   );
 
   const handleToggleSelect = useCallback((cardId: string) => {
@@ -794,25 +1240,40 @@ export default function App() {
       companyProfile: CompanyProfile;
       cards: JobCardRecord[];
       recent: RecentActivityItem[];
+      recycleBin?: JobCardRecord[];
     }) => {
       setFormat(payload.format);
       setCompanyProfile(payload.companyProfile);
       setSavedCards((prev) => {
         const map = new Map(prev.map((c) => [c.id, c]));
         for (const card of payload.cards) {
-          map.set(card.id, card);
+          map.set(card.id, { ...card, syncPending: Boolean(companyCode) });
         }
         return Array.from(map.values()).sort((a, b) =>
-          b.updatedAt.localeCompare(a.updatedAt)
+          (b.updatedAt || '').localeCompare(a.updatedAt || '')
         );
       });
+      if (Array.isArray(payload.recycleBin) && payload.recycleBin.length > 0) {
+        setRecycleBin((prev) => {
+          const map = new Map(prev.map((c) => [c.id, c]));
+          for (const item of payload.recycleBin!) {
+            map.set(item.id, item);
+          }
+          return Array.from(map.values());
+        });
+      }
+      if (companyCode) {
+        for (const card of payload.cards) {
+          enqueueSync('upsert', card.id, card);
+        }
+      }
       if (payload.recent.length > 0) {
         setRecentActivity(payload.recent.slice(0, 20));
       }
       handleMarkBackupDone();
       showToast(`Restore complete! ${payload.cards.length} cards mile.`);
     },
-    [handleMarkBackupDone, showToast]
+    [companyCode, enqueueSync, handleMarkBackupDone, showToast]
   );
 
   const handleRestoreFileChange = useCallback(
@@ -889,6 +1350,18 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <SyncStatusBadge
+              status={syncStatus}
+              companyCode={companyCode}
+              pendingCount={syncQueue.length}
+              onClick={() => {
+                if (companyCode && isOnline && syncQueue.length > 0) {
+                  void flushSyncQueue();
+                } else {
+                  setCompanyCodeModalOpen(true);
+                }
+              }}
+            />
             <button
               type="button"
               onClick={() => setScanTarget({ mode: 'card' })}
@@ -1475,14 +1948,27 @@ export default function App() {
           open={historyOpen}
           onClose={() => setHistoryOpen(false)}
           cards={savedCards}
+          recycleBin={recycleBin}
+          versionHistory={versionHistory}
           initialQuery={searchQuery}
           onOpenCard={handleOpenSavedCard}
           onOpenInSlot={handleOpenInSlot}
           onDeleteCard={handleDeleteSavedCard}
+          onRestoreDeleted={handleRestoreDeleted}
+          onPurgeDeleted={handlePurgeDeleted}
+          onRestoreVersion={handleRestoreVersion}
           onPrintMonth={(cards) => {
             setHistoryOpen(false);
             openPrintPreview(cards, false);
           }}
+        />
+
+        <CompanyCodeModal
+          open={companyCodeModalOpen}
+          currentCode={companyCode}
+          onSaveCode={handleSaveCompanyCode}
+          onSkipOffline={handleSkipCompanyCode}
+          onClose={companyCode ? () => setCompanyCodeModalOpen(false) : undefined}
         />
 
         <PrintPreviewModal

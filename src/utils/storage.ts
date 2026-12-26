@@ -207,13 +207,15 @@ export interface FullBackupPayload {
   companyProfile: CompanyProfile;
   cards: JobCardRecord[];
   recent: RecentActivityItem[];
+  recycleBin?: JobCardRecord[];
 }
 
 export function exportFullBackup(
   format: JobCardFormat,
   companyProfile: CompanyProfile,
   cards: JobCardRecord[],
-  recent: RecentActivityItem[]
+  recent: RecentActivityItem[],
+  recycleBin: JobCardRecord[] = []
 ): void {
   const payload: FullBackupPayload = {
     version: 2,
@@ -222,17 +224,14 @@ export function exportFullBackup(
     companyProfile,
     cards,
     recent: recent.slice(0, 20),
+    recycleBin,
   };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
   const stamp = new Date().toISOString().slice(0, 10);
-  anchor.href = url;
-  anchor.download = `leakproof-job-cards-backup-${stamp}.json`;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
+  const filename = `leakproof-job-cards-backup-${stamp}.json`;
+  const jsonContent = JSON.stringify(payload, null, 2);
+  void import('./nativePlatform').then(({ downloadJsonFile }) =>
+    downloadJsonFile(filename, jsonContent)
+  );
 }
 
 export function parseFullBackup(rawText: string): FullBackupPayload | null {

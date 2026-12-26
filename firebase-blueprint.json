@@ -1,0 +1,179 @@
+{
+  "entities": {
+    "CompanyConfig": {
+      "title": "CompanyConfig",
+      "description": "Shared company metadata keyed by Company Code (e.g. LPE-01) for multi-device offline-first sync without login.",
+      "type": "object",
+      "properties": {
+        "companyCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9][A-Z0-9_-]{2,23}$",
+          "description": "Shared company workspace code used by all devices."
+        },
+        "companyName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional display name for the company workspace."
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedByDevice": {
+          "type": "string",
+          "maxLength": 80
+        }
+      },
+      "required": ["companyCode", "companyName", "updatedAt", "updatedByDevice"]
+    },
+    "JobCardDoc": {
+      "title": "JobCardDoc",
+      "description": "Job Card P/PR/02 record synchronized across devices sharing a Company Code. Supports soft delete (30-day recycle bin) and conflict resolution via updatedAtMs.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9][A-Z0-9_-]{2,23}$"
+        },
+        "qrCode": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "values": {
+          "type": "object",
+          "description": "Map of the 29 editable Job Card fields."
+        },
+        "operations": {
+          "type": "array",
+          "description": "Bounded list (max 60) of operation sequence row entries."
+        },
+        "formatSnapshot": {
+          "type": "object",
+          "description": "Preserved labels and operation templates active when the card was saved."
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAtMs": {
+          "type": "number",
+          "description": "Client epoch ms used for offline-first latest-edit-wins conflict resolution."
+        },
+        "updatedByDevice": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "version": {
+          "type": "number",
+          "description": "Monotonically increasing revision number."
+        },
+        "lastPrintedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "deletedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Empty string when active, ISO timestamp when soft-deleted into the 30-day recycle bin."
+        },
+        "deletedAtMs": {
+          "type": "number",
+          "description": "0 when active, epoch ms when soft-deleted."
+        }
+      },
+      "required": [
+        "id",
+        "companyCode",
+        "qrCode",
+        "values",
+        "operations",
+        "formatSnapshot",
+        "createdAt",
+        "updatedAt",
+        "updatedAtMs",
+        "updatedByDevice",
+        "version",
+        "deletedAt",
+        "deletedAtMs"
+      ]
+    },
+    "CardVersionDoc": {
+      "title": "CardVersionDoc",
+      "description": "Historical snapshot kept whenever a sync conflict is resolved (latest edit wins, older version preserved in History).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9][A-Z0-9_-]{2,23}$"
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["conflict", "edit", "delete"]
+        },
+        "savedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "sourceDevice": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "snapshot": {
+          "type": "object",
+          "description": "Full card snapshot (values, operations, formatSnapshot, updatedAt, updatedAtMs)."
+        }
+      },
+      "required": [
+        "id",
+        "cardId",
+        "companyCode",
+        "reason",
+        "savedAt",
+        "sourceDevice",
+        "snapshot"
+      ]
+    }
+  },
+  "firestore": {
+    "/companies/{companyCode}": {
+      "schema": { "$ref": "#/entities/CompanyConfig" },
+      "description": "Shared company metadata keyed by Company Code."
+    },
+    "/companies/{companyCode}/cards/{cardId}": {
+      "schema": { "$ref": "#/entities/JobCardDoc" },
+      "description": "Synchronized Job Cards (active + soft-deleted 30-day recycle bin)."
+    },
+    "/companies/{companyCode}/cards/{cardId}/versions/{versionId}": {
+      "schema": { "$ref": "#/entities/CardVersionDoc" },
+      "description": "Preserved older versions created during edit/conflict resolution."
+    }
+  }
+}

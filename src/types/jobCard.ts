@@ -111,7 +111,7 @@ export interface JobCardValues {
 
 export interface JobCardRecord {
   id: string;
-  /** Unique offline QR payload (defaults to LPJC:<id>) */
+  /** Unique offline QR payload (plain text details refreshed on Save) */
   qrCode?: string;
   values: JobCardValues;
   operations: OperationRowValues[];
@@ -120,6 +120,41 @@ export interface JobCardRecord {
   createdAt: string;
   updatedAt: string;
   lastPrintedAt?: string;
+  /** Epoch ms for offline-first latest-edit-wins conflict resolution */
+  updatedAtMs?: number;
+  updatedByDevice?: string;
+  version?: number;
+  /** Soft-delete timestamp (empty/undefined when active; ISO string when in 30-day Recycle Bin) */
+  deletedAt?: string;
+  deletedAtMs?: number;
+  /** True locally when waiting in the offline sync queue */
+  syncPending?: boolean;
+}
+
+export type SyncStatus = 'offline' | 'syncing' | 'synced' | 'error';
+
+export type SyncActionType = 'upsert' | 'delete' | 'restore' | 'purge';
+
+export interface SyncQueueItem {
+  id: string;
+  cardId: string;
+  companyCode: string;
+  action: SyncActionType;
+  cardSnapshot?: JobCardRecord;
+  queuedAt: string;
+  queuedAtMs: number;
+  attempts: number;
+  lastError?: string;
+}
+
+export interface CardVersionEntry {
+  id: string;
+  cardId: string;
+  companyCode: string;
+  reason: 'conflict' | 'edit' | 'delete';
+  savedAt: string;
+  sourceDevice: string;
+  snapshot: JobCardRecord;
 }
 
 export interface RecentActivityItem {

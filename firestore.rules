@@ -1,0 +1,231 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Reusable Hardened Primitives ----
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCompanyCode(code) {
+      return code is string &&
+        code.size() >= 3 &&
+        code.size() <= 24 &&
+        code.matches('^[A-Z0-9][A-Z0-9_\\-]{2,23}$');
+    }
+
+    function isValidCompanyDoc(data, companyCode) {
+      return data.keys().hasAll(['companyCode', 'companyName', 'updatedAt', 'updatedByDevice']) &&
+        data.keys().hasOnly(['companyCode', 'companyName', 'updatedAt', 'updatedByDevice']) &&
+        data.companyCode is string &&
+        data.companyCode == companyCode &&
+        isValidCompanyCode(data.companyCode) &&
+        data.companyName is string &&
+        data.companyName.size() <= 160 &&
+        data.updatedAt is string &&
+        data.updatedAt.size() <= 40 &&
+        data.updatedByDevice is string &&
+        data.updatedByDevice.size() <= 80;
+    }
+
+    function isValidCardDoc(data, companyCode, cardId) {
+      return data.keys().hasAll([
+          'id',
+          'companyCode',
+          'qrCode',
+          'values',
+          'operations',
+          'formatSnapshot',
+          'createdAt',
+          'updatedAt',
+          'updatedAtMs',
+          'updatedByDevice',
+          'version',
+          'deletedAt',
+          'deletedAtMs'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'companyCode',
+          'qrCode',
+          'values',
+          'operations',
+          'formatSnapshot',
+          'createdAt',
+          'updatedAt',
+          'updatedAtMs',
+          'updatedByDevice',
+          'version',
+          'lastPrintedAt',
+          'deletedAt',
+          'deletedAtMs'
+        ]) &&
+        data.id is string &&
+        data.id == cardId &&
+        isValidId(data.id) &&
+        data.companyCode is string &&
+        data.companyCode == companyCode &&
+        isValidCompanyCode(data.companyCode) &&
+        data.qrCode is string &&
+        data.qrCode.size() <= 1500 &&
+        data.values is map &&
+        data.values.size() <= 40 &&
+        data.operations is list &&
+        data.operations.size() <= 60 &&
+        (data.operations.size() == 0 || data.operations[0] is map) &&
+        data.formatSnapshot is map &&
+        data.formatSnapshot.size() <= 10 &&
+        data.createdAt is string &&
+        data.createdAt.size() <= 40 &&
+        data.updatedAt is string &&
+        data.updatedAt.size() <= 40 &&
+        data.updatedAtMs is number &&
+        data.updatedAtMs >= 0 &&
+        data.updatedByDevice is string &&
+        data.updatedByDevice.size() <= 80 &&
+        data.version is number &&
+        data.version >= 1 &&
+        (!('lastPrintedAt' in data) || (data.lastPrintedAt is string && data.lastPrintedAt.size() <= 40)) &&
+        data.deletedAt is string &&
+        data.deletedAt.size() <= 40 &&
+        data.deletedAtMs is number &&
+        data.deletedAtMs >= 0;
+    }
+
+    function isValidVersionDoc(data, companyCode, cardId, versionId) {
+      return data.keys().hasAll([
+          'id',
+          'cardId',
+          'companyCode',
+          'reason',
+          'savedAt',
+          'sourceDevice',
+          'snapshot'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'cardId',
+          'companyCode',
+          'reason',
+          'savedAt',
+          'sourceDevice',
+          'snapshot'
+        ]) &&
+        data.id is string &&
+        data.id == versionId &&
+        isValidId(data.id) &&
+        data.cardId is string &&
+        data.cardId == cardId &&
+        isValidId(data.cardId) &&
+        data.companyCode is string &&
+        data.companyCode == companyCode &&
+        isValidCompanyCode(data.companyCode) &&
+        data.reason is string &&
+        data.reason in ['conflict', 'edit', 'delete'] &&
+        data.savedAt is string &&
+        data.savedAt.size() <= 40 &&
+        data.sourceDevice is string &&
+        data.sourceDevice.size() <= 80 &&
+        data.snapshot is map &&
+        data.snapshot.size() <= 20;
+    }
+
+    // Read-only startup connection probe
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Shared Company Workspace (No-login Company Code model explicitly requested by user)
+    match /companies/{companyCode} {
+      allow get: if isValidCompanyCode(companyCode);
+      allow list: if false;
+      allow create: if isValidCompanyCode(companyCode) &&
+        isValidCompanyDoc(incoming(), companyCode);
+      allow update: if isValidCompanyCode(companyCode) &&
+        isValidCompanyDoc(incoming(), companyCode) &&
+        incoming().companyCode == existing().companyCode &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyName',
+          'updatedAt',
+          'updatedByDevice'
+        ]);
+      allow delete: if false;
+
+      // Job Cards collection (active + soft-deleted 30-day recycle bin)
+      match /cards/{cardId} {
+        allow get: if isValidCompanyCode(companyCode) && isValidId(cardId);
+        allow list: if isValidCompanyCode(companyCode) &&
+          resource.data.companyCode == companyCode;
+        allow create: if isValidCompanyCode(companyCode) &&
+          isValidId(cardId) &&
+          isValidCardDoc(incoming(), companyCode, cardId);
+        allow update: if isValidCompanyCode(companyCode) &&
+          isValidId(cardId) &&
+          isValidCardDoc(incoming(), companyCode, cardId) &&
+          incoming().id == existing().id &&
+          incoming().companyCode == existing().companyCode &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            // Action 1: Edit / Print / Conflict-win update
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'qrCode',
+              'values',
+              'operations',
+              'formatSnapshot',
+              'updatedAt',
+              'updatedAtMs',
+              'updatedByDevice',
+              'version',
+              'lastPrintedAt'
+            ]) ||
+            // Action 2: Soft delete into 30-day Recycle Bin or Restore from Recycle Bin
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'deletedAt',
+              'deletedAtMs',
+              'updatedAt',
+              'updatedAtMs',
+              'updatedByDevice',
+              'version'
+            ])
+          );
+        // Permanent delete allowed only when card is already soft-deleted in Recycle Bin
+        allow delete: if isValidCompanyCode(companyCode) &&
+          isValidId(cardId) &&
+          existing().deletedAt != '';
+
+        // Conflict & Edit History (append-only, immutable snapshots)
+        match /versions/{versionId} {
+          allow get: if isValidCompanyCode(companyCode) &&
+            isValidId(cardId) &&
+            isValidId(versionId);
+          allow list: if isValidCompanyCode(companyCode) &&
+            isValidId(cardId) &&
+            resource.data.companyCode == companyCode &&
+            resource.data.cardId == cardId;
+          allow create: if isValidCompanyCode(companyCode) &&
+            isValidId(cardId) &&
+            isValidId(versionId) &&
+            isValidVersionDoc(incoming(), companyCode, cardId, versionId);
+          allow update, delete: if false;
+        }
+      }
+    }
+  }
+}
