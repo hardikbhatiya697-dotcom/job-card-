@@ -8,7 +8,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 export default defineConfig(() => {
   const base =
     process.env.VITE_BASE_PATH ||
-    (process.env.GITHUB_PAGES === 'true' ? '/job-card-/' : '/');
+    (process.env.GITHUB_PAGES === 'true' ? '/leak-proof-engineering/' : '/');
   return {
     base,
     plugins: [

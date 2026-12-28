@@ -45,7 +45,7 @@ function runPushOnce() {
     console.error(`[${getTimestamp()}] Push error:`, msg);
     if (msg.includes('No configured push destination') || msg.includes('does not appear to be a git repository')) {
       console.error(
-        'Remote set karein: git remote add origin https://github.com/hardikbhatiya697-dotcom/job-card-.git'
+        'Remote set karein: git remote add origin https://github.com/hardikbhatiya697-dotcom/leak-proof-engineering.git'
       );
     }
   }

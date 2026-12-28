@@ -35,17 +35,12 @@ jobs:
           enablement: true
 
       - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
-          fi
+        run: npm ci
 
       - name: Build production bundle
         env:
           GITHUB_PAGES: 'true'
-          VITE_BASE_PATH: '/job-card-/'
+          VITE_BASE_PATH: '/leak-proof-engineering/'
         run: npm run build
 
       - name: Upload GitHub Pages artifact
