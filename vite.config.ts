@@ -6,8 +6,11 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const base =
+    process.env.VITE_BASE_PATH ||
+    (process.env.GITHUB_PAGES === 'true' ? '/job-card-/' : '/');
   return {
-    base: process.env.GITHUB_PAGES === 'true' ? '/job-card-/' : '/',
+    base,
     plugins: [
       react(),
       tailwindcss(),
@@ -15,7 +18,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
-          id: '/',
+          id: base,
           name: 'Leak-Proof Job Card Pro',
           short_name: 'JobCard Pro',
           description: 'Offline-first Job Card Pro with QR/barcode scanning and exact A4 P/PR/02 printing.',
@@ -23,23 +26,23 @@ export default defineConfig(() => {
           background_color: '#eef1f5',
           display: 'standalone',
           orientation: 'any',
-          start_url: '/',
-          scope: '/',
+          start_url: base,
+          scope: base,
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: `${base}pwa-192x192.png`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: `${base}pwa-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: `${base}pwa-maskable-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
