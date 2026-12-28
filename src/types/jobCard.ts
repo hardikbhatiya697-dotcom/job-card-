@@ -166,4 +166,113 @@ export interface RecentActivityItem {
   jobCardDt: string;
 }
 
-export type AppTab = 'home' | 'dashboard' | 'recent' | 'format' | 'profile';
+export type AppTab = 'manager' | 'home' | 'dashboard' | 'recent' | 'format' | 'profile';
+
+/* ============================================================================
+ * PRODUCTION JOB CARD MANAGEMENT (Auth RBAC + 8 Production Stages + Sync)
+ * ============================================================================ */
+
+export type ProductionStageKey =
+  | 'welding'
+  | 'hydroTesting'
+  | 'painting'
+  | 'blasting'
+  | 'pickling'
+  | 'buffing'
+  | 'assembly'
+  | 'dispatch';
+
+export interface ProductionStageMeta {
+  key: ProductionStageKey;
+  label: string;
+  shortLabel: string;
+  order: number;
+}
+
+export const PRODUCTION_STAGES: ProductionStageMeta[] = [
+  { key: 'welding', label: 'Welding', shortLabel: 'Weld', order: 1 },
+  { key: 'hydroTesting', label: 'Hydro Testing', shortLabel: 'Hydro', order: 2 },
+  { key: 'blasting', label: 'Blasting', shortLabel: 'Blast', order: 3 },
+  { key: 'pickling', label: 'Pickling', shortLabel: 'Pickle', order: 4 },
+  { key: 'buffing', label: 'Buffing', shortLabel: 'Buff', order: 5 },
+  { key: 'painting', label: 'Painting', shortLabel: 'Paint', order: 6 },
+  { key: 'assembly', label: 'Assembly', shortLabel: 'Assy', order: 7 },
+  { key: 'dispatch', label: 'Dispatch', shortLabel: 'Disp', order: 8 },
+];
+
+export type StageStatus = 'Pending' | 'In Progress' | 'Completed';
+export type JobCardOverallStatus = 'Pending' | 'In Progress' | 'Completed';
+
+export interface StageProgress {
+  status: StageStatus;
+  updatedAt: string;
+  operator: string;
+  notes: string;
+}
+
+export type StagesMap = Record<ProductionStageKey, StageProgress>;
+
+export interface ManagedJobCard {
+  id: string;
+  jobCardNo: string;
+  customerName: string;
+  poNumber: string;
+  orderNumber: string;
+  drawingNumber: string;
+  material: string;
+  quantity: number;
+  jobDescription: string;
+  date: string;
+  remarks: string;
+  status: JobCardOverallStatus;
+  stages: StagesMap;
+  ownerUid: string;
+  ownerName: string;
+  updatedByUid: string;
+  updatedByName: string;
+  createdAt: string;
+  updatedAt: string;
+  updatedAtMs: number;
+  version: number;
+  deletedAt: string;
+  deletedAtMs: number;
+  /** Local-only flag indicating unsynced offline edits */
+  syncPending?: boolean;
+}
+
+export type UserRole = 'admin' | 'supervisor';
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL: string;
+  role: UserRole;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ManagedSyncItem {
+  id: string;
+  cardId: string;
+  action: 'create' | 'update' | 'delete';
+  payload: ManagedJobCard;
+  baseUpdatedAtMs: number;
+  queuedAt: string;
+  queuedAtMs: number;
+  attempts: number;
+  status: 'pending' | 'failed';
+  lastError?: string;
+}
+
+export interface ConflictRecord {
+  id: string;
+  cardId: string;
+  jobCardNo: string;
+  detectedAt: string;
+  reason: string;
+  localCard: ManagedJobCard;
+  remoteCard: ManagedJobCard;
+}
+

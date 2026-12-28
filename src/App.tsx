@@ -75,7 +75,27 @@ import {
   hydrateFromIndexedDb,
   isBackupDueToday,
 } from './utils/db';
-import { testFirestoreConnection } from './utils/firebase';
+import {
+  fetchOrInitUserProfile,
+  signInWithGoogle,
+  signOutUser,
+  subscribeAuth,
+  testFirestoreConnection,
+} from './utils/firebase';
+import {
+  applyTheme,
+  getSavedTheme,
+  hydrateManagedDb,
+  saveManagedCards,
+  saveManagedConflicts,
+  saveManagedLastSync,
+  saveManagedQueue,
+} from './utils/managedDb';
+import {
+  processManagedSyncQueue,
+  pushResolvedCard,
+  subscribeToManagedJobCards,
+} from './utils/managedSync';
 import {
   buildVersionEntry,
   ensureCompanyDoc,
@@ -102,6 +122,13 @@ import { CompanyCodeModal } from './components/CompanyCodeModal';
 import { SyncStatusBadge } from './components/SyncStatusBadge';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { ProductionManagerView } from './components/ProductionManagerView';
+import type {
+  ConflictRecord,
+  ManagedJobCard,
+  ManagedSyncItem,
+  UserProfile,
+} from './types/jobCard';
 
 /** Returns true if any header, operation row, or final inspection box has user text */
 function isCardFilled(card: JobCardRecord): boolean {
@@ -126,7 +153,18 @@ interface ScanTarget {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [activeTab, setActiveTab] = useState<AppTab>('manager');
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => getSavedTheme());
+  const [authUser, setAuthUser] = useState<UserProfile | null>(null);
+  const [managedReady, setManagedReady] = useState(false);
+  const [managedCards, setManagedCards] = useState<ManagedJobCard[]>([]);
+  const [managedQueue, setManagedQueue] = useState<ManagedSyncItem[]>([]);
+  const [managedConflicts, setManagedConflicts] = useState<ConflictRecord[]>([]);
+  const [managedLastSync, setManagedLastSync] = useState<string | null>(null);
+  const [managedSyncing, setManagedSyncing] = useState(false);
+  const managedSyncLockRef = useRef(false);
+  const managedQueueRef = useRef<ManagedSyncItem[]>([]);
+  const managedCardsRef = useRef<ManagedJobCard[]>([]);
   const [dashboardSubTab, setDashboardSubTab] = useState<'overview' | 'reports'>('overview');
   const [cardCountMode, setCardCountMode] = useState<1 | 2>(() => {
     const f = loadFormat();
@@ -209,6 +247,255 @@ export default function App() {
   useEffect(() => {
     syncQueueRef.current = syncQueue;
   }, [syncQueue]);
+  useEffect(() => {
+    managedQueueRef.current = managedQueue;
+  }, [managedQueue]);
+  useEffect(() => {
+    managedCardsRef.current = managedCards;
+  }, [managedCards]);
+
+  // Apply Light / Dark theme class to <html>
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  // Hydrate Managed Production Job Cards IndexedDB
+  useEffect(() => {
+    let active = true;
+    hydrateManagedDb().then((state) => {
+      if (!active) return;
+      setManagedCards(state.cards);
+      setManagedQueue(state.queue);
+      setManagedConflicts(state.conflicts);
+      setManagedLastSync(state.lastSyncAt);
+      setManagedReady(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!managedReady) return;
+    void saveManagedCards(managedCards);
+  }, [managedCards, managedReady]);
+
+  useEffect(() => {
+    if (!managedReady) return;
+    void saveManagedQueue(managedQueue);
+  }, [managedQueue, managedReady]);
+
+  useEffect(() => {
+    if (!managedReady) return;
+    void saveManagedConflicts(managedConflicts);
+  }, [managedConflicts, managedReady]);
+
+  // Firebase Auth listener (Google Sign-In -> UserProfile RBAC)
+  useEffect(() => {
+    const unsub = subscribeAuth((fbUser) => {
+      if (!fbUser) {
+        setAuthUser(null);
+        return;
+      }
+      void fetchOrInitUserProfile(fbUser).then((profile) => {
+        setAuthUser(profile);
+      });
+    });
+    return () => unsub();
+  }, []);
+
+  // Flush Managed Job Cards sync queue safely (detects conflicts instead of overwriting)
+  const flushManagedSync = useCallback(async () => {
+    if (!managedReady || !authUser || !isOnline || managedSyncLockRef.current) return;
+    const pending = managedQueueRef.current;
+    if (pending.length === 0) return;
+
+    managedSyncLockRef.current = true;
+    setManagedSyncing(true);
+    try {
+      const result = await processManagedSyncQueue(pending, authUser);
+      setManagedQueue(result.remainingQueue);
+      if (result.conflictsFound.length > 0) {
+        setManagedConflicts((prev) => [...result.conflictsFound, ...prev]);
+        showToast(`${result.conflictsFound.length} sync conflict(s) detected — review in Sync tab.`);
+      }
+      const syncedSet = new Set(result.syncedCardIds);
+      const overrideMap = new Map(result.remoteOverrides.map((c) => [c.id, c]));
+      if (syncedSet.size > 0 || overrideMap.size > 0) {
+        setManagedCards((prev) =>
+          prev.map((c) => {
+            if (overrideMap.has(c.id)) return overrideMap.get(c.id)!;
+            if (syncedSet.has(c.id)) return { ...c, syncPending: false };
+            return c;
+          })
+        );
+      }
+      if (!result.hadError) {
+        const now = new Date().toISOString();
+        setManagedLastSync(now);
+        void saveManagedLastSync(now);
+      }
+    } finally {
+      managedSyncLockRef.current = false;
+      setManagedSyncing(false);
+    }
+  }, [authUser, isOnline, managedReady, showToast]);
+
+  // Auto-flush managed queue when online & signed in
+  useEffect(() => {
+    if (!managedReady || !authUser || !isOnline || managedQueue.length === 0) return;
+    const t = window.setTimeout(() => {
+      void flushManagedSync();
+    }, 450);
+    return () => window.clearTimeout(t);
+  }, [authUser, flushManagedSync, isOnline, managedQueue.length, managedReady]);
+
+  // Real-time Firestore listener for Managed Job Cards (gated on authenticated user)
+  useEffect(() => {
+    if (!managedReady || !authUser || !isOnline) return;
+    const unsub = subscribeToManagedJobCards(
+      (remoteCards) => {
+        const pendingIds = new Set(managedQueueRef.current.map((q) => q.cardId));
+        setManagedCards((prev) => {
+          const map = new Map<string, ManagedJobCard>();
+          for (const local of prev) map.set(local.id, local);
+          const newConflicts: ConflictRecord[] = [];
+          for (const remote of remoteCards) {
+            const local = map.get(remote.id);
+            if (pendingIds.has(remote.id) && local && local.updatedAtMs !== remote.updatedAtMs) {
+              newConflicts.push({
+                id: generateId('cf'),
+                cardId: remote.id,
+                jobCardNo: remote.jobCardNo,
+                detectedAt: new Date().toISOString(),
+                reason: `Remote update by ${remote.updatedByName || 'another user'} conflicts with your unsynced edit.`,
+                localCard: local,
+                remoteCard: remote,
+              });
+              continue;
+            }
+            map.set(remote.id, { ...remote, syncPending: false });
+          }
+          if (newConflicts.length > 0) {
+            setManagedConflicts((existing) => {
+              const seen = new Set(existing.map((c) => `${c.cardId}:${c.remoteCard.updatedAtMs}`));
+              const fresh = newConflicts.filter(
+                (c) => !seen.has(`${c.cardId}:${c.remoteCard.updatedAtMs}`)
+              );
+              return fresh.length > 0 ? [...fresh, ...existing] : existing;
+            });
+          }
+          return Array.from(map.values()).sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+        });
+      },
+      () => {
+        // Handled quietly via offline fallback
+      }
+    );
+    return () => unsub();
+  }, [authUser, isOnline, managedReady]);
+
+  const handleManagerSignIn = useCallback(async () => {
+    try {
+      const fbUser = await signInWithGoogle();
+      const profile = await fetchOrInitUserProfile(fbUser);
+      setAuthUser(profile);
+      showToast(`Signed in as ${profile.displayName} (${profile.role}).`);
+    } catch {
+      showToast('Sign-in was cancelled or blocked. You can continue working offline.');
+    }
+  }, [showToast]);
+
+  const handleManagerSignOut = useCallback(async () => {
+    await signOutUser();
+    setAuthUser(null);
+    showToast('Signed out. Local IndexedDB records remain safe.');
+  }, [showToast]);
+
+  const handleSaveManagedCard = useCallback(
+    (card: ManagedJobCard, isNew: boolean) => {
+      const prev = managedCardsRef.current.find((c) => c.id === card.id);
+      const baseUpdatedAtMs = prev?.updatedAtMs ?? card.updatedAtMs;
+      setManagedCards((curr) => {
+        const next = [card, ...curr.filter((c) => c.id !== card.id)];
+        return next.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+      });
+      const queueItem: ManagedSyncItem = {
+        id: generateId('mq'),
+        cardId: card.id,
+        action: isNew ? 'create' : 'update',
+        payload: card,
+        baseUpdatedAtMs,
+        queuedAt: new Date().toISOString(),
+        queuedAtMs: Date.now(),
+        attempts: 0,
+        status: 'pending',
+      };
+      setManagedQueue((curr) => [
+        ...curr.filter((q) => !(q.cardId === card.id && q.action !== 'delete')),
+        queueItem,
+      ]);
+      showToast(
+        authUser && isOnline
+          ? `${card.jobCardNo} saved & queued for sync.`
+          : `${card.jobCardNo} saved offline in IndexedDB.`
+      );
+    },
+    [authUser, isOnline, showToast]
+  );
+
+  const handleDeleteManagedCard = useCallback(
+    (card: ManagedJobCard) => {
+      if (authUser && authUser.role !== 'admin') {
+        showToast('Only Admin users can delete job cards.');
+        return;
+      }
+      setManagedCards((curr) => curr.filter((c) => c.id !== card.id));
+      if (authUser) {
+        const queueItem: ManagedSyncItem = {
+          id: generateId('mq'),
+          cardId: card.id,
+          action: 'delete',
+          payload: card,
+          baseUpdatedAtMs: card.updatedAtMs,
+          queuedAt: new Date().toISOString(),
+          queuedAtMs: Date.now(),
+          attempts: 0,
+          status: 'pending',
+        };
+        setManagedQueue((curr) => [...curr.filter((q) => q.cardId !== card.id), queueItem]);
+      }
+      showToast(`${card.jobCardNo} deleted.`);
+    },
+    [authUser, showToast]
+  );
+
+  const handleResolveConflict = useCallback(
+    async (conflict: ConflictRecord, choice: 'local' | 'remote') => {
+      const winner = choice === 'local' ? conflict.localCard : conflict.remoteCard;
+      setManagedConflicts((curr) => curr.filter((c) => c.id !== conflict.id));
+      setManagedQueue((curr) => curr.filter((q) => q.cardId !== conflict.cardId));
+
+      if (choice === 'local' && authUser && isOnline) {
+        try {
+          const pushed = await pushResolvedCard(winner, authUser);
+          setManagedCards((curr) =>
+            curr.map((c) => (c.id === pushed.id ? pushed : c))
+          );
+          showToast(`Conflict resolved: kept local copy of ${conflict.jobCardNo}.`);
+          return;
+        } catch {
+          showToast('Could not push resolution right now — kept locally.');
+        }
+      }
+
+      setManagedCards((curr) =>
+        curr.map((c) => (c.id === winner.id ? { ...winner, syncPending: choice === 'local' } : c))
+      );
+      showToast(`Conflict resolved using ${choice} copy.`);
+    },
+    [authUser, isOnline, showToast]
+  );
 
   // Listen to browser online/offline transitions
   useEffect(() => {
@@ -251,11 +538,8 @@ export default function App() {
       setBackupDismissedDay(state.backupDismissedDay);
       setDbReady(true);
 
-      // Ask ONCE for Company Code if not set and not skipped yet
-      const skipped = localStorage.getItem('lpjc_company_code_skipped') === '1';
-      if (!state.companyCode && !skipped) {
-        setCompanyCodeModalOpen(true);
-      }
+      // Ask ONCE for Company Code only if user switches into the legacy A4 multi-device sync view
+      // (keeps first load on the new Industrial Dashboard completely clean with zero arrival popups)
 
       // Startup Firestore connectivity probe (non-blocking)
       void testFirestoreConnection();
@@ -1316,15 +1600,60 @@ export default function App() {
 
   return (
     <>
-      {/* MAIN APP SHELL (100% hidden when printing) */}
+      {activeTab === 'manager' ? (
+        <div className="no-print">
+          <ProductionManagerView
+            cards={managedCards}
+            syncQueue={managedQueue}
+            conflicts={managedConflicts}
+            lastSyncAt={managedLastSync}
+            isOnline={isOnline}
+            isSyncing={managedSyncing}
+            user={authUser}
+            theme={theme}
+            onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+            onSignIn={handleManagerSignIn}
+            onSignOut={handleManagerSignOut}
+            onSaveCard={handleSaveManagedCard}
+            onDeleteCard={handleDeleteManagedCard}
+            onRetrySync={() => void flushManagedSync()}
+            onResolveConflict={(cf, choice) => void handleResolveConflict(cf, choice)}
+            onOpenLegacyA4={() => setActiveTab('home')}
+            onOpenLegacyDashboard={() => setActiveTab('dashboard')}
+            onOpenLegacyFormat={() => setActiveTab('format')}
+            onOpenLegacyCompany={() => setActiveTab('profile')}
+            onNotify={showToast}
+          />
+          {toast && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] rounded-md bg-[#0f2442] px-4 py-2.5 text-xs font-medium text-white shadow-lg border border-orange-500/40 whitespace-nowrap max-w-[92vw] truncate"
+            >
+              {toast}
+            </div>
+          )}
+          <OfflineIndicator />
+        </div>
+      ) : (
+      /* MAIN A4 P/PR/02 STUDIO SHELL (100% hidden when printing) */
       <div className="no-print min-h-screen flex flex-col bg-[#eef1f5] text-slate-900 pb-[74px]">
         {/* COMPACT STICKY TOP BAR (52px) */}
         <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-3 sm:px-5 h-[52px] flex items-center justify-between gap-2 sm:gap-3">
-          <span className="font-display text-sm sm:text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-            Leak-Proof
-            <span className="hidden md:inline"> Job Card Pro</span>
-            <span className="md:hidden"> Pro</span>
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setActiveTab('manager')}
+              className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#0f2442] hover:bg-[#173663] rounded-md whitespace-nowrap shrink-0"
+              title="Back to Leak Proof Job Card Dashboard"
+            >
+              Dashboard
+            </button>
+            <span className="font-display text-sm sm:text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 hidden sm:inline">
+              Leak-Proof
+              <span className="hidden md:inline"> P/PR/02 Studio</span>
+            </span>
+          </div>
 
           {/* Top Search: job card no, item code, drawing no, OA no, date */}
           <div className="relative flex-1 max-w-md min-w-0">
@@ -1994,6 +2323,7 @@ export default function App() {
           onCopied={() => showToast('QR code copy ho gaya!')}
         />
       </div>
+      )}
 
       {/* DEDICATED PRINT-ONLY DOM — USES THE EXACT SAME A4PrintPages ENGINE AS PREVIEW */}
       <div className="print-only-root" aria-hidden="true">

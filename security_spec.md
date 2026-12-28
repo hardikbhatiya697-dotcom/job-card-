@@ -1,34 +1,27 @@
-# Security Spec — Leak-Proof Job Card (No-Login Company Code Sync)
+# Leak Proof Job Card — Firestore Security Spec
 
-## Access Model Disclosure
-Per explicit user requirements, this app operates **without user login / Firebase Auth** and groups shared data using a user-entered **Company Code** (for example `LPE-01`). Because there is no authentication token, anyone who knows a `companyCode` can read and write records under `/companies/{companyCode}`. Therefore, security rules focus strictly on:
-- Denying all root/unrelated collections by default (`match /{document=**} { allow read, write: if false; }`).
-- Validating `companyCode` format (`^[A-Z0-9][A-Z0-9_-]{2,23}$`) and document IDs (`^[a-zA-Z0-9_-]{1,128}$`) on every document path.
-- Strict schema validation (`hasAll`, `hasOnly`, type guards, `.size()` bounds on every string, list, and map) on every create and update.
-- Enforcing immutable keys (`id`, `companyCode`, `createdAt`, `cardId`) on updates.
-- Allowing `list` strictly inside `/companies/{companyCode}/cards` with `resource.data.companyCode == companyCode`.
-- Preventing arbitrary deletes of version history (append-only conflict snapshots).
+## 1. Data Invariants
+1. **Default-Deny Baseline**: Every unspecified document path is denied by `match /{document=**} { allow read, write: if false; }`.
+2. **Verified Identity**: All `/users` and `/jobCards` operations require `request.auth != null && request.auth.token.email_verified == true`.
+3. **No Self-Assigned Admin Role**: On `/users/{userId}` creation, a non-bootstrapped user may only register with `role == 'supervisor'` and `active == true`. Only the verified bootstrapped admin (`hardikbhatiya697@gmail.com`) or an existing active admin in `/users/{uid}` may grant `role == 'admin'`.
+4. **PII Isolation**: `/users/{userId}` emails and profiles are readable only by `isOwner(userId)` or `isAdmin()`. Blanket `allow read: if isSignedIn()` is forbidden.
+5. **Immutable Ownership & Audit Fields**: `ownerUid`, `id`, and `createdAt` on `/jobCards/{jobCardId}` cannot be altered after creation. `uid`, `email`, and `createdAt` on `/users/{userId}` cannot be altered after creation.
+6. **Role Partitioning**:
+   - **Admin**: Full CRUD on `/jobCards` (including delete/soft-delete/restore) and manage `/users` roles/active status.
+   - **Supervisor**: Active supervisors can list, get, create, and update active `/jobCards` (strict allowlist via `affectedKeys().hasOnly(...)`). Cannot delete cards or modify `/users` roles.
+7. **Strict Keys & Size Boundaries**: Every write validates required + allowed keys (`hasAll` + `hasOnly`), regex-validated IDs (`^[a-zA-Z0-9_\-]+$`, max 128 chars), and bounded strings/maps/numbers.
+8. **Legacy Compatibility**: Existing `/companies/{companyCode}/cards/{cardId}` P/PR/02 multi-device sync remains strictly validated by schema, key allowlists, and Company Code format.
 
-> **Note:** Before broad production deployment beyond trusted shop-floor devices, review and consider adding Firebase Authentication or App Check.
-
-## Data Invariants
-1. Every card document's `id` MUST equal path `{cardId}` and `companyCode` MUST equal path `{companyCode}`.
-2. `operations` MUST be a list with `size() <= 60`.
-3. Every string field is strictly bounded (`qrCode <= 1500`, `updatedAt <= 40`, `updatedByDevice <= 80`, `companyName <= 160`).
-4. `deletedAt` is `""` when active or an ISO timestamp (`<= 40` chars) when soft-deleted into the 30-day recycle bin; `deletedAtMs` is `>= 0`.
-5. `id`, `companyCode`, and `createdAt` are immutable after creation.
-6. Conflict version snapshots under `versions/{versionId}` are immutable once created (`allow update, delete: if false`).
-
-## Dirty Dozen Payloads (Expected: PERMISSION_DENIED)
-1. Shadow field injection on card create: `{ ...validCard, isAdmin: true }`
-2. Root collection probe: write to `/cards/jc-1`
-3. Invalid Company Code with path traversal/junk: `/companies/../../bad/cards/jc-1`
-4. Oversized document ID (>128 chars) on `/companies/LPE-01/cards/<200-char-id>`
-5. Cross-company spoofing: path `/companies/LPE-01/cards/jc-1` with `companyCode: "OTHER-99"`
-6. ID mismatch: path `jc-1` with `id: "jc-2"`
-7. Unbounded `operations` list (`size() === 61`)
-8. Oversized `qrCode` (`> 1500` chars)
-9. Wrong type for `updatedAtMs` (`"not-a-number"`)
-10. Mutating immutable `createdAt` or `companyCode` during update
-11. Modifying or deleting an existing conflict snapshot in `versions/{versionId}`
-12. Unlisted collection read/write (e.g. `/users/123` or `/companies` list enumeration)
+## 2. The "Dirty Dozen" Attack Payloads (Must All Return `PERMISSION_DENIED`)
+1. **Self-Admin Escalation**: New user creates `/users/u2` with `{ uid: "u2", email: "x@y.com", role: "admin", active: true }`.
+2. **Role Tampering by Supervisor**: Supervisor updates `/users/u2` with `{ role: "admin" }`.
+3. **PII Scrape by Non-Owner**: Supervisor runs `get('/users/u3')` or `list('/users')`.
+4. **Unverified Admin Email Spoof**: User with `email: "hardikbhatiya697@gmail.com"` and `email_verified: false` attempts admin write.
+5. **Owner Spoofing on Create**: Supervisor creates `/jobCards/jc1` with `ownerUid: "someone-else"`.
+6. **Shadow Field Injection**: User creates `/jobCards/jc2` with extra field `isApproved: true`.
+7. **Supervisor Hard Delete**: Supervisor calls `delete('/jobCards/jc1')`.
+8. **Supervisor Soft Delete**: Supervisor updates `/jobCards/jc1` touching `deletedAt` / `deletedAtMs`.
+9. **ID Poisoning**: Attacker writes `/jobCards/` with a 500-char ID or invalid characters (`../bad`).
+10. **Payload Poisoning**: Attacker writes `jobDescription` > 1000 chars or `quantity: "not-a-number"` or negative `quantity: -5`.
+11. **Inactive User Access**: Deactivated supervisor (`active: false`) tries to create or update `/jobCards/jc1`.
+12. **Immutable Field Overwrite**: Admin or Supervisor updates `/jobCards/jc1` changing `ownerUid` or `createdAt`.

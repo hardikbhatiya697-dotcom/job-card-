@@ -1,21 +1,188 @@
 {
   "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authorized application user profile and RBAC role (admin or supervisor).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "supervisor"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": ["uid", "email", "displayName", "photoURL", "role", "active", "createdAt", "updatedAt"]
+    },
+    "ProductionJobCard": {
+      "title": "ProductionJobCard",
+      "description": "Industrial engineering Job Card tracking customer order details and 8 manufacturing production stages.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jobCardNo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "poNumber": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "orderNumber": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "drawingNumber": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "material": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "jobDescription": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "remarks": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "In Progress", "Completed"]
+        },
+        "stages": {
+          "type": "object",
+          "description": "Map of the 8 production stages: welding, hydroTesting, painting, blasting, pickling, buffing, assembly, dispatch."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAtMs": {
+          "type": "number"
+        },
+        "version": {
+          "type": "number"
+        },
+        "deletedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "deletedAtMs": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "jobCardNo",
+        "customerName",
+        "poNumber",
+        "orderNumber",
+        "drawingNumber",
+        "material",
+        "quantity",
+        "jobDescription",
+        "date",
+        "remarks",
+        "status",
+        "stages",
+        "ownerUid",
+        "ownerName",
+        "updatedByUid",
+        "updatedByName",
+        "createdAt",
+        "updatedAt",
+        "updatedAtMs",
+        "version",
+        "deletedAt",
+        "deletedAtMs"
+      ]
+    },
     "CompanyConfig": {
       "title": "CompanyConfig",
-      "description": "Shared company metadata keyed by Company Code (e.g. LPE-01) for multi-device offline-first sync without login.",
+      "description": "Shared company metadata keyed by Company Code (e.g. LPE-01) for multi-device offline-first P/PR/02 sync.",
       "type": "object",
       "properties": {
         "companyCode": {
           "type": "string",
           "minLength": 3,
           "maxLength": 24,
-          "pattern": "^[A-Z0-9][A-Z0-9_-]{2,23}$",
-          "description": "Shared company workspace code used by all devices."
+          "pattern": "^[A-Z0-9][A-Z0-9_-]{2,23}$"
         },
         "companyName": {
           "type": "string",
-          "maxLength": 160,
-          "description": "Optional display name for the company workspace."
+          "maxLength": 160
         },
         "updatedAt": {
           "type": "string",
@@ -30,7 +197,7 @@
     },
     "JobCardDoc": {
       "title": "JobCardDoc",
-      "description": "Job Card P/PR/02 record synchronized across devices sharing a Company Code. Supports soft delete (30-day recycle bin) and conflict resolution via updatedAtMs.",
+      "description": "Job Card P/PR/02 record synchronized across devices sharing a Company Code.",
       "type": "object",
       "properties": {
         "id": {
@@ -50,16 +217,13 @@
           "maxLength": 1500
         },
         "values": {
-          "type": "object",
-          "description": "Map of the 29 editable Job Card fields."
+          "type": "object"
         },
         "operations": {
-          "type": "array",
-          "description": "Bounded list (max 60) of operation sequence row entries."
+          "type": "array"
         },
         "formatSnapshot": {
-          "type": "object",
-          "description": "Preserved labels and operation templates active when the card was saved."
+          "type": "object"
         },
         "createdAt": {
           "type": "string",
@@ -70,16 +234,14 @@
           "maxLength": 40
         },
         "updatedAtMs": {
-          "type": "number",
-          "description": "Client epoch ms used for offline-first latest-edit-wins conflict resolution."
+          "type": "number"
         },
         "updatedByDevice": {
           "type": "string",
           "maxLength": 80
         },
         "version": {
-          "type": "number",
-          "description": "Monotonically increasing revision number."
+          "type": "number"
         },
         "lastPrintedAt": {
           "type": "string",
@@ -87,12 +249,10 @@
         },
         "deletedAt": {
           "type": "string",
-          "maxLength": 40,
-          "description": "Empty string when active, ISO timestamp when soft-deleted into the 30-day recycle bin."
+          "maxLength": 40
         },
         "deletedAtMs": {
-          "type": "number",
-          "description": "0 when active, epoch ms when soft-deleted."
+          "type": "number"
         }
       },
       "required": [
@@ -113,7 +273,7 @@
     },
     "CardVersionDoc": {
       "title": "CardVersionDoc",
-      "description": "Historical snapshot kept whenever a sync conflict is resolved (latest edit wins, older version preserved in History).",
+      "description": "Historical snapshot kept whenever a sync conflict is resolved.",
       "type": "object",
       "properties": {
         "id": {
@@ -147,29 +307,28 @@
           "maxLength": 80
         },
         "snapshot": {
-          "type": "object",
-          "description": "Full card snapshot (values, operations, formatSnapshot, updatedAt, updatedAtMs)."
+          "type": "object"
         }
       },
-      "required": [
-        "id",
-        "cardId",
-        "companyCode",
-        "reason",
-        "savedAt",
-        "sourceDevice",
-        "snapshot"
-      ]
+      "required": ["id", "cardId", "companyCode", "reason", "savedAt", "sourceDevice", "snapshot"]
     }
   },
   "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authorized team members and their RBAC role (admin or supervisor)."
+    },
+    "/jobCards/{jobCardId}": {
+      "schema": { "$ref": "#/entities/ProductionJobCard" },
+      "description": "Role-protected industrial Job Cards with 8 production stages."
+    },
     "/companies/{companyCode}": {
       "schema": { "$ref": "#/entities/CompanyConfig" },
-      "description": "Shared company metadata keyed by Company Code."
+      "description": "Shared company metadata keyed by Company Code for legacy P/PR/02 sync."
     },
     "/companies/{companyCode}/cards/{cardId}": {
       "schema": { "$ref": "#/entities/JobCardDoc" },
-      "description": "Synchronized Job Cards (active + soft-deleted 30-day recycle bin)."
+      "description": "Synchronized P/PR/02 A4 Job Cards."
     },
     "/companies/{companyCode}/cards/{cardId}/versions/{versionId}": {
       "schema": { "$ref": "#/entities/CardVersionDoc" },

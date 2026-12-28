@@ -17,6 +17,45 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() &&
+        request.auth.token.email == 'hardikbhatiya697@gmail.com';
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() &&
+        exists(userDocPath(request.auth.uid)) &&
+        get(userDocPath(request.auth.uid)).data.role == 'admin' &&
+        get(userDocPath(request.auth.uid)).data.active == true
+      );
+    }
+
+    function isActiveMember() {
+      return isBootstrappedAdmin() || (
+        isVerified() &&
+        exists(userDocPath(request.auth.uid)) &&
+        get(userDocPath(request.auth.uid)).data.active == true &&
+        get(userDocPath(request.auth.uid)).data.role in ['admin', 'supervisor']
+      );
+    }
+
     function isValidId(id) {
       return id is string &&
         id.size() >= 1 &&
@@ -29,6 +68,179 @@ service cloud.firestore {
         code.size() >= 3 &&
         code.size() <= 24 &&
         code.matches('^[A-Z0-9][A-Z0-9_\\-]{2,23}$');
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'photoURL',
+          'role',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'photoURL',
+          'role',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid is string &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.email is string &&
+        data.email.size() <= 160 &&
+        data.displayName is string &&
+        data.displayName.size() <= 120 &&
+        data.photoURL is string &&
+        data.photoURL.size() <= 500 &&
+        data.role is string &&
+        data.role in ['admin', 'supervisor'] &&
+        data.active is bool &&
+        data.createdAt is string &&
+        data.createdAt.size() <= 40 &&
+        data.updatedAt is string &&
+        data.updatedAt.size() <= 40;
+    }
+
+    function isValidStagesMap(stages) {
+      return stages is map &&
+        stages.size() == 8 &&
+        stages.keys().hasAll([
+          'welding',
+          'hydroTesting',
+          'painting',
+          'blasting',
+          'pickling',
+          'buffing',
+          'assembly',
+          'dispatch'
+        ]) &&
+        stages.keys().hasOnly([
+          'welding',
+          'hydroTesting',
+          'painting',
+          'blasting',
+          'pickling',
+          'buffing',
+          'assembly',
+          'dispatch'
+        ]) &&
+        stages.welding is map &&
+        stages.hydroTesting is map &&
+        stages.painting is map &&
+        stages.blasting is map &&
+        stages.pickling is map &&
+        stages.buffing is map &&
+        stages.assembly is map &&
+        stages.dispatch is map;
+    }
+
+    function isValidProductionJobCard(data, jobCardId) {
+      return data.keys().hasAll([
+          'id',
+          'jobCardNo',
+          'customerName',
+          'poNumber',
+          'orderNumber',
+          'drawingNumber',
+          'material',
+          'quantity',
+          'jobDescription',
+          'date',
+          'remarks',
+          'status',
+          'stages',
+          'ownerUid',
+          'ownerName',
+          'updatedByUid',
+          'updatedByName',
+          'createdAt',
+          'updatedAt',
+          'updatedAtMs',
+          'version',
+          'deletedAt',
+          'deletedAtMs'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'jobCardNo',
+          'customerName',
+          'poNumber',
+          'orderNumber',
+          'drawingNumber',
+          'material',
+          'quantity',
+          'jobDescription',
+          'date',
+          'remarks',
+          'status',
+          'stages',
+          'ownerUid',
+          'ownerName',
+          'updatedByUid',
+          'updatedByName',
+          'createdAt',
+          'updatedAt',
+          'updatedAtMs',
+          'version',
+          'deletedAt',
+          'deletedAtMs'
+        ]) &&
+        data.id is string &&
+        data.id == jobCardId &&
+        isValidId(data.id) &&
+        data.jobCardNo is string &&
+        data.jobCardNo.size() >= 1 &&
+        data.jobCardNo.size() <= 64 &&
+        data.customerName is string &&
+        data.customerName.size() >= 1 &&
+        data.customerName.size() <= 160 &&
+        data.poNumber is string &&
+        data.poNumber.size() <= 80 &&
+        data.orderNumber is string &&
+        data.orderNumber.size() <= 80 &&
+        data.drawingNumber is string &&
+        data.drawingNumber.size() <= 80 &&
+        data.material is string &&
+        data.material.size() <= 120 &&
+        data.quantity is number &&
+        data.quantity >= 0 &&
+        data.jobDescription is string &&
+        data.jobDescription.size() <= 1000 &&
+        data.date is string &&
+        data.date.size() <= 20 &&
+        data.remarks is string &&
+        data.remarks.size() <= 1000 &&
+        data.status is string &&
+        data.status in ['Pending', 'In Progress', 'Completed'] &&
+        isValidStagesMap(data.stages) &&
+        data.ownerUid is string &&
+        isValidId(data.ownerUid) &&
+        data.ownerName is string &&
+        data.ownerName.size() <= 120 &&
+        data.updatedByUid is string &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByName is string &&
+        data.updatedByName.size() <= 120 &&
+        data.createdAt is string &&
+        data.createdAt.size() <= 40 &&
+        data.updatedAt is string &&
+        data.updatedAt.size() <= 40 &&
+        data.updatedAtMs is number &&
+        data.updatedAtMs >= 0 &&
+        data.version is number &&
+        data.version >= 1 &&
+        data.deletedAt is string &&
+        data.deletedAt.size() <= 40 &&
+        data.deletedAtMs is number &&
+        data.deletedAtMs >= 0;
     }
 
     function isValidCompanyDoc(data, companyCode) {
@@ -152,7 +364,95 @@ service cloud.firestore {
       allow get: if true;
     }
 
-    // Shared Company Workspace (No-login Company Code model explicitly requested by user)
+    // Authorized Users & Roles (PII isolated to owner or admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() && resource.data.uid is string;
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().email == request.auth.token.email &&
+        incoming().active == true &&
+        (
+          incoming().role == 'supervisor' ||
+          (incoming().role == 'admin' && isBootstrappedAdmin())
+        );
+      allow update: if isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'role',
+              'active',
+              'displayName',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'photoURL',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Role-Protected Industrial Job Cards (8-Stage Manufacturing Workflow)
+    match /jobCards/{jobCardId} {
+      allow get: if isValidId(jobCardId) && (isAdmin() || isActiveMember());
+      allow list: if (isAdmin() || isActiveMember()) && resource.data.id is string;
+      allow create: if isValidId(jobCardId) &&
+        isVerified() &&
+        isValidProductionJobCard(incoming(), jobCardId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().deletedAt == '' &&
+        incoming().deletedAtMs == 0 &&
+        (isAdmin() || isActiveMember());
+      allow update: if isValidId(jobCardId) &&
+        isVerified() &&
+        isValidProductionJobCard(incoming(), jobCardId) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        (
+          isAdmin() ||
+          (
+            isActiveMember() &&
+            existing().deletedAt == '' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'jobCardNo',
+              'customerName',
+              'poNumber',
+              'orderNumber',
+              'drawingNumber',
+              'material',
+              'quantity',
+              'jobDescription',
+              'date',
+              'remarks',
+              'status',
+              'stages',
+              'updatedByUid',
+              'updatedByName',
+              'updatedAt',
+              'updatedAtMs',
+              'version'
+            ])
+          )
+        );
+      allow delete: if isValidId(jobCardId) && isAdmin();
+    }
+
+    // Legacy Shared Company Workspace (P/PR/02 A4 Sheet multi-device sync)
     match /companies/{companyCode} {
       allow get: if isValidCompanyCode(companyCode);
       allow list: if false;
@@ -168,7 +468,6 @@ service cloud.firestore {
         ]);
       allow delete: if false;
 
-      // Job Cards collection (active + soft-deleted 30-day recycle bin)
       match /cards/{cardId} {
         allow get: if isValidCompanyCode(companyCode) && isValidId(cardId);
         allow list: if isValidCompanyCode(companyCode) &&
@@ -183,7 +482,6 @@ service cloud.firestore {
           incoming().companyCode == existing().companyCode &&
           incoming().createdAt == existing().createdAt &&
           (
-            // Action 1: Edit / Print / Conflict-win update
             incoming().diff(existing()).affectedKeys().hasOnly([
               'qrCode',
               'values',
@@ -195,7 +493,6 @@ service cloud.firestore {
               'version',
               'lastPrintedAt'
             ]) ||
-            // Action 2: Soft delete into 30-day Recycle Bin or Restore from Recycle Bin
             incoming().diff(existing()).affectedKeys().hasOnly([
               'deletedAt',
               'deletedAtMs',
@@ -205,12 +502,10 @@ service cloud.firestore {
               'version'
             ])
           );
-        // Permanent delete allowed only when card is already soft-deleted in Recycle Bin
         allow delete: if isValidCompanyCode(companyCode) &&
           isValidId(cardId) &&
           existing().deletedAt != '';
 
-        // Conflict & Edit History (append-only, immutable snapshots)
         match /versions/{versionId} {
           allow get: if isValidCompanyCode(companyCode) &&
             isValidId(cardId) &&
