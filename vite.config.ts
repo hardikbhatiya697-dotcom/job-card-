@@ -6,55 +6,40 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
-  const isGitHubPages = process.env.GITHUB_PAGES === 'true';
-  const rawBase = process.env.VITE_BASE_PATH || (isGitHubPages ? '/job-card-/' : '/');
-  const basePath = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
-  const assetPath = (file: string) => `${basePath}${file.replace(/^\/+/, '')}`;
-
   return {
-    base: basePath,
+    base: process.env.GITHUB_PAGES === 'true' ? '/job-card-/' : '/',
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        base: basePath,
-        scope: basePath,
-        includeAssets: [
-          'icon.svg',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-          '404.html',
-        ],
+        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
-          id: basePath,
+          id: '/',
           name: 'Leak-Proof Job Card Pro',
           short_name: 'JobCard Pro',
-          description:
-            'Online and offline Leak Proof Engineering Job Card Management PWA with QR/barcode scanning, Firebase sync, and exact A4 P/PR/02 printing.',
-          theme_color: '#0f2442',
+          description: 'Offline-first Job Card Pro with QR/barcode scanning and exact A4 P/PR/02 printing.',
+          theme_color: '#0f172a',
           background_color: '#eef1f5',
           display: 'standalone',
           orientation: 'any',
-          start_url: basePath,
-          scope: basePath,
+          start_url: '/',
+          scope: '/',
           icons: [
             {
-              src: assetPath('pwa-192x192.png'),
+              src: '/pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: assetPath('pwa-512x512.png'),
+              src: '/pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: assetPath('pwa-maskable-512x512.png'),
+              src: '/pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -63,9 +48,7 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}'],
-          navigateFallback: assetPath('index.html'),
-          navigateFallbackDenylist: [/^\/__\/auth\//, /firestore\.googleapis\.com/],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -121,22 +104,13 @@ export default defineConfig(() => {
         },
       },
     ],
-    // Pre-bundle pre-installed React hook and Firebase libraries at boot so lazy discovery
-    // with HMR disabled cannot split React or Firebase across mismatched .vite/deps hashes.
+    // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
+    // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
-      include: [
-        'react',
-        'react-dom',
-        'react-dom/client',
-        'react-is',
-        'lucide-react',
-        'firebase/app',
-        'firebase/auth',
-        'firebase/firestore',
-      ],
+      include: ['react', 'react-dom', 'react-dom/client', 'react-is', 'lucide-react'],
     },
     resolve: {
-      dedupe: ['react', 'react-dom', 'react-is', 'firebase', 'firebase/app', '@firebase/app'],
+      dedupe: ['react', 'react-dom', 'react-is'],
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
