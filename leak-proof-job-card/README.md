@@ -65,9 +65,10 @@ Once loaded once online, the app works completely offline using IndexedDB and ca
    git remote add origin https://github.com/<USERNAME>/<REPO>.git
    git push -u origin main
    ```
-2. In your GitHub repository → **Settings → Pages → Build and deployment → Source**, select **GitHub Actions**.
-3. Every push to `main` automatically runs `.github/workflows/deploy.yml` and publishes your PWA to `https://<USERNAME>.github.io/<REPO>/`.
-4. All asset links, `manifest.json`, and `service-worker.js` use relative `./` paths, so GitHub Pages subpaths work out of the box.
+2. In your GitHub repository → **Settings → Pages → Build and deployment → Source**, select **GitHub Actions** (instead of *Deploy from a branch*).
+3. Open **Repository → Settings → Actions → General → Workflow permissions** and enable the required permissions if available (our workflow requests `contents: read`, `pages: write`, and `id-token: write`).
+4. In the **Actions** tab, re-run the deployment workflow (every push to `main` also runs `.github/workflows/deploy.yml` automatically and publishes to `https://<USERNAME>.github.io/<REPO>/`).
+5. All asset links, `manifest.json`, and `service-worker.js` use relative `./` paths, so GitHub Pages subpaths work out of the box.
 
 ## ZIP Packaging
 To create a clean ZIP package directly from this folder:

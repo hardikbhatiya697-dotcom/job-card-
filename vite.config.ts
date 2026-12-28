@@ -6,40 +6,55 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const isGitHubPages = process.env.GITHUB_PAGES === 'true';
+  const rawBase = process.env.VITE_BASE_PATH || (isGitHubPages ? '/job-card-/' : '/');
+  const basePath = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  const assetPath = (file: string) => `${basePath}${file.replace(/^\/+/, '')}`;
+
   return {
-    base: process.env.GITHUB_PAGES === 'true' ? '/job-card-/' : '/',
+    base: basePath,
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        base: basePath,
+        scope: basePath,
+        includeAssets: [
+          'icon.svg',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+          '404.html',
+        ],
         manifest: {
-          id: '/',
+          id: basePath,
           name: 'Leak-Proof Job Card Pro',
           short_name: 'JobCard Pro',
-          description: 'Offline-first Job Card Pro with QR/barcode scanning and exact A4 P/PR/02 printing.',
-          theme_color: '#0f172a',
+          description:
+            'Online and offline Leak Proof Engineering Job Card Management PWA with QR/barcode scanning, Firebase sync, and exact A4 P/PR/02 printing.',
+          theme_color: '#0f2442',
           background_color: '#eef1f5',
           display: 'standalone',
           orientation: 'any',
-          start_url: '/',
-          scope: '/',
+          start_url: basePath,
+          scope: basePath,
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: assetPath('pwa-192x192.png'),
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: assetPath('pwa-512x512.png'),
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: assetPath('pwa-maskable-512x512.png'),
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -48,7 +63,9 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}'],
+          navigateFallback: assetPath('index.html'),
+          navigateFallbackDenylist: [/^\/__\/auth\//, /firestore\.googleapis\.com/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

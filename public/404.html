@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Leak Proof Job Card — Redirecting</title>
+    <script>
+      (function () {
+        var repoBase = '/job-card-/';
+        var path = window.location.pathname || '';
+        if (path.indexOf(repoBase) !== 0) {
+          window.location.replace(repoBase + window.location.search + window.location.hash);
+          return;
+        }
+        var rest = path.slice(repoBase.length);
+        if (rest && rest !== 'index.html') {
+          window.location.replace(repoBase + window.location.search + window.location.hash);
+        }
+      })();
+    </script>
+    <meta http-equiv="refresh" content="0; url=/job-card-/" />
+  </head>
+  <body>
+    <p>Redirecting to <a href="/job-card-/">Leak Proof Job Card</a>...</p>
+  </body>
+</html>
